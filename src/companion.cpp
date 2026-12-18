@@ -763,6 +763,31 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
             grantedPermissions_ = payload.value("permissions").toArray();
             applications_->setRemoteConnected(grantedPermissions_.contains(QJsonValue(QStringLiteral("application.manage"))));
             setStatus("Connected");
+            if (payload.value("device_info").toBool()) {
+                QStringList plugins;
+                obs_find_modules2([](void *data, const obs_module_info2 *info) {
+                    if (info->name && *info->name)
+                        static_cast<QStringList *>(data)->append(QString::fromUtf8(info->name));
+                }, &plugins);
+                obs_enum_modules([](void *data, obs_module_t *module) {
+                    const char *name = obs_get_module_file_name(module);
+                    if (name && *name)
+                        static_cast<QStringList *>(data)->append(QFileInfo(QString::fromUtf8(name)).completeBaseName());
+                }, &plugins);
+                plugins.removeDuplicates();
+                plugins.sort();
+                for (int offset = 0; offset < qMax(1, int(plugins.size())); offset += 4) {
+                    QJsonArray names;
+                    for (int i = offset; i < qMin(offset + 4, int(plugins.size())); ++i)
+                        names.append(plugins.at(i));
+                    QJsonObject info{{"type", "device.info"}, {"index", offset / 4},
+                                     {"last", offset + 4 >= plugins.size()},
+                                     {"companion_version", QStringLiteral(CREATORA_PLUGIN_VERSION)},
+                                     {"obs_version", QString::fromUtf8(obs_get_version_string())},
+                                     {"plugins", names}};
+                    socket_.sendTextMessage(QString::fromUtf8(QJsonDocument(info).toJson(QJsonDocument::Compact)));
+                }
+            }
             lastFileHashes_.clear();
             sendAllowedFileValues();
             sendApplicationSnapshot();
