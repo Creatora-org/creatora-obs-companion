@@ -100,9 +100,9 @@ Each target uses a separate CMake build directory and ZIP name.
 ```
 
 The scripts use `Creatora-org/creatora-obs-companion` as the release repository and
-derive the plugin version from the most recent reachable `vMAJOR.MINOR.PATCH`
+derive the plugin version from the most recent reachable `vYY.MM.V`
 Git tag. Run `git fetch --tags` after cloning if needed, or pass
-`-Version '1.2.3'` and `-GitHubRepository 'owner/repo'` explicitly.
+`-Version '26.12.1'` and `-GitHubRepository 'owner/repo'` explicitly.
 If no tag is available, the version falls back to `0.0.0` with a warning.
 
 To build using the existing OBS 33 script for OBS 32 directly, pass

@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.28)
-# CI injects the version from the pushed vMAJOR.MINOR.PATCH tag.
+# CI injects the version from the pushed vYY.MM.V tag.
 # Branch and PR builds use the non-release version 0.0.0.
 set(CREATORA_BUILD_VERSION "0.0.0" CACHE STRING "Tag-derived Creatora plugin version")
-if(NOT CREATORA_BUILD_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
-  message(FATAL_ERROR "CREATORA_BUILD_VERSION must be MAJOR.MINOR.PATCH")
+if(NOT CREATORA_BUILD_VERSION STREQUAL "0.0.0" AND NOT CREATORA_BUILD_VERSION MATCHES "^[0-9][0-9]\\.(0[1-9]|1[0-2])\\.[1-9][0-9]*$")
+  message(FATAL_ERROR "CREATORA_BUILD_VERSION must be YY.MM.V (or 0.0.0 for development builds)")
 endif()
 project(creatora-obs-companion VERSION ${CREATORA_BUILD_VERSION} LANGUAGES CXX)
 set(CREATORA_GITHUB_REPOSITORY "Creatora-org/creatora-obs-companion" CACHE STRING "owner/repo hosting public GitHub Releases")

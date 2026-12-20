@@ -33,16 +33,16 @@ if ($GitHubRepository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = '0.0.0'
     if (Get-Command git -ErrorAction SilentlyContinue) {
-        $tag = (& git -C $projectRoot describe --tags --abbrev=0 --match 'v[0-9]*' 2>$null)
-        if ($LASTEXITCODE -eq 0 -and $tag -match '^v(\d+\.\d+\.\d+)$') {
+        $tag = (& git -C $projectRoot describe --tags --abbrev=0 --match 'v[0-9][0-9].[0-9][0-9].[0-9]*' 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $tag -match '^v([0-9]{2}\.(?:0[1-9]|1[0-2])\.[1-9][0-9]*)$') {
             $Version = $Matches[1]
         }
     }
     if ($Version -eq '0.0.0') {
-        Write-Warning 'No reachable vMAJOR.MINOR.PATCH git tag found; using version 0.0.0. Pass -Version explicitly or fetch tags.'
+        Write-Warning 'No reachable vYY.MM.V git tag found; using version 0.0.0. Pass -Version explicitly or fetch tags.'
     }
 }
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must be MAJOR.MINOR.PATCH' }
+if ($Version -notmatch '^(?:0\.0\.0|[0-9]{2}\.(?:0[1-9]|1[0-2])\.[1-9][0-9]*)$') { throw 'Version must be YY.MM.V (or 0.0.0 for development builds)' }
 Write-Host "Building for OBS $ObsMajor; plugin version $Version; releases: $GitHubRepository"
 
 $obsBuild = Join-Path $ObsRoot 'build_x64'
