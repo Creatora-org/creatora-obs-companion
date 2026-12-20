@@ -14,7 +14,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not [IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $root $BuildDir }
 if (-not [IO.Path]::IsPathRooted($OutputDir)) { $OutputDir = Join-Path $root $OutputDir }
 if ($Version -notmatch '^(?:0\.0\.0|[0-9]{2}\.(?:0[1-9]|1[0-2])\.[1-9][0-9]*)$') { throw 'Version must be YY.MM.V (or 0.0.0 for development builds)' }
-if ($ObsVersion -and ($ObsVersion -notmatch '^(?:0\.0\.0|[0-9]{2}\.(?:0[1-9]|1[0-2])\.[1-9][0-9]*)$' -or -not $ObsVersion.StartsWith("$ObsMajor."))) {
+if ($ObsVersion -and ($ObsVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or -not $ObsVersion.StartsWith("$ObsMajor."))) {
     throw "ObsVersion must be a version matching OBS major $ObsMajor (e.g. $ObsMajor.1.2)"
 }
 $obsLabel = if ($ObsVersion) { "obs$ObsVersion" } else { "obs$ObsMajor" }
