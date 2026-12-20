@@ -25,7 +25,7 @@ if ([string]::IsNullOrWhiteSpace($BuildDir)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($GitHubRepository)) {
-    $GitHubRepository = 'Akurosia/creatora-obs-companion'
+    $GitHubRepository = 'Creatora-org/creatora-obs-companion'
 }
 if ($GitHubRepository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
     throw "Invalid GitHub repository: $GitHubRepository (expected owner/repo)"

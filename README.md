@@ -99,7 +99,7 @@ Each target uses a separate CMake build directory and ZIP name.
 .\scripts\build-obs33.ps1 -ObsRoot 'C:\OBS-Development\obs-studio-33' -Clean
 ```
 
-The scripts use `Akurosia/creatora-obs-companion` as the release repository and
+The scripts use `Creatora-org/creatora-obs-companion` as the release repository and
 derive the plugin version from the most recent reachable `vMAJOR.MINOR.PATCH`
 Git tag. Run `git fetch --tags` after cloning if needed, or pass
 `-Version '1.2.3'` and `-GitHubRepository 'owner/repo'` explicitly.
