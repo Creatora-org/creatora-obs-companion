@@ -200,7 +200,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 6
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then exit 0; fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release download "$GITHUB_REF_NAME" --dir dist --clobber
+            exit 0
+          fi
           case "$GITHUB_REF_NAME" in
             t*) gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes \
                   --prerelease --title "Creatora OBS Companion $GITHUB_REF_NAME (Test)" ;;
@@ -215,13 +218,24 @@ jobs:
           GH_REPO: Creatora-org/creatora-releases
         run: |
           set -euo pipefail
+          packages=(dist/*.zip)
+          test "${#packages[@]}" -eq 3
+          for package in "${packages[@]}"; do test -f "$package"; done
           tag="companion-$GITHUB_REF_NAME"
           flags=(--title "Creatora OBS Companion $GITHUB_REF_NAME" --notes "Windows x64 packages for supported OBS versions.")
           if [[ "$GITHUB_REF_NAME" == t* ]]; then flags+=(--prerelease); fi
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/* --clobber
+            for file in "${packages[@]}"; do
+              name="${file##*/}"
+              digest="$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq ".assets[] | select(.name == \"$name\") | .digest")"
+              if [[ -z "$digest" ]]; then
+                gh release upload "$tag" "$file"
+              else
+                test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+              fi
+            done
           else
-            gh release create "$tag" dist/* "${flags[@]}"
+            gh release create "$tag" "${packages[@]}" "${flags[@]}"
           fi
 
 
