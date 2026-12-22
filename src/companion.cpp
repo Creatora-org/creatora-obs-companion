@@ -47,8 +47,8 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSettings>
-#include <QPlainTextEdit>
-#include <QScrollBar>
+#include "chat-dock.hpp"
+#include "event-dock.hpp"
 #ifdef CREATORA_BROWSER_PANELS
 #include <browser-panel.hpp>
 #endif
@@ -481,22 +481,13 @@ QString CreatoraCompanion::randomString()
     return QString::fromLatin1(bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
 }
 
-void CreatoraCompanion::setChatSource(const QString &platform, const QString &url, bool native)
+void CreatoraCompanion::setChatSource(const QString &platform, const QString &url, bool)
 {
-    if (!chatTabs_ || !chat_) return;
-    if (native) nativeChats_.insert(platform);
-    else nativeChats_.remove(platform);
-    for (int i = 1; i < chatTabs_->count(); ++i) {
-        if (chatTabs_->tabText(i) != platform) continue;
-        auto *page = chatTabs_->widget(i);
-        if (page->property("chatUrl").toString() == url) return;
-        chatTabs_->removeTab(i);
-        delete page;
-        break;
-    }
+    if (!chat_) return;
+    if (chat_->property(platform.toLatin1().constData()).toString() == url) return;
+    chat_->setProperty(platform.toLatin1().constData(), url);
     if (!url.isEmpty()) {
-        auto *page = new QWidget(chatTabs_);
-        page->setProperty("chatUrl", url);
+        auto *page = new QWidget(chat_);
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(0, 0, 0, 0);
 #ifdef CREATORA_BROWSER_PANELS
@@ -511,38 +502,68 @@ void CreatoraCompanion::setChatSource(const QString &platform, const QString &ur
             connect(open, &QPushButton::clicked, page, [url] { QDesktopServices::openUrl(QUrl(url)); });
             layout->addWidget(open);
         }
-        chatTabs_->addTab(page, platform);
-    }
-    chatTabs_->setTabVisible(0, !nativeChats_.isEmpty() || chatTabs_->count() == 1);
-    chatTabs_->tabBar()->setVisible(chatTabs_->count() > (chatTabs_->isTabVisible(0) ? 1 : 2));
-    chatTabs_->setTabText(0, nativeChats_.size() == 1 ? *nativeChats_.cbegin() : QStringLiteral("Chat"));
+        chat_->setPanel(platform, page);
+    } else chat_->setPanel(platform, nullptr);
 }
 
 void CreatoraCompanion::registerViewers()
 {
-    auto add = [this](const char *id, const char *title, QPointer<QPlainTextEdit> &feed) {
+    auto add = [this](const char *id, const char *title, bool chat) {
         auto *panel = new QWidget;
         auto *layout = new QVBoxLayout(panel);
         layout->setContentsMargins(4, 4, 4, 4);
-        feed = new QPlainTextEdit(panel);
-        feed->setReadOnly(true);
-        feed->setMaximumBlockCount(500);
-        feed->setPlaceholderText("Waiting for live activity…");
-        if (&feed == &chat_) {
-            chatTabs_ = new QTabWidget(panel);
-            chatTabs_->addTab(feed, "Chat");
-            chatTabs_->tabBar()->hide();
-            layout->addWidget(chatTabs_);
-        } else layout->addWidget(feed);
+        if (chat) {
+            chat_ = new ChatDock(panel);
+            layout->addWidget(chat_);
+            layout->addWidget(chat_->composer(panel));
+        } else {
+            events_ = new EventDock(panel, [this](const QJsonObject &options) {
+                return !viewerKey_.isEmpty() && writeProtectedSetting(viewerKey_ + "-Events", options);
+            });
+            layout->addWidget(events_);
+        }
         if (!obs_frontend_add_dock_by_id(id, title, panel)) {
             delete panel;
             blog(LOG_WARNING, "[Creatora] Failed to register %s", title);
         }
     };
-    if (features_.contains("Chat")) add("creatora-chat", "Creatora Chat", chat_);
-    if (features_.contains("Events")) add("creatora-events", "Creatora Events", events_);
+    if (features_.contains("Chat")) add("creatora-chat", "Creatora Chat", true);
+    if (features_.contains("Events")) add("creatora-events", "Creatora Events", false);
     if (!chat_ && !events_) return;
     viewer_ = new LiveViewer(!chat_.isNull(), !events_.isNull(), this);
+    if (chat_) {
+        connect(viewer_, &LiveViewer::chatMessage, chat_, &ChatDock::append);
+        connect(viewer_, &LiveViewer::badgeReady, chat_, &ChatDock::badgeReady);
+        connect(viewer_, &LiveViewer::sent, chat_, &ChatDock::sent);
+        connect(chat_, &ChatDock::sendChat, this, [this](const QString &platform, const QString &text) {
+            auto *login = platform == "Twitch" ? twitchLogin_ : youtubeLogin_;
+            if (!login->canSend()) {
+                chat_->sent("Enable " + platform + " in Settings → Viewer → Chat access.");
+                return;
+            }
+            viewer_->sendChat(platform, text);
+        });
+        connect(viewer_, &LiveViewer::removed, chat_, &ChatDock::removeMessage);
+        connect(viewer_, &LiveViewer::moderationError, chat_, [this](const QString &reason) {
+            QMessageBox::warning(chat_, "Moderation", reason);
+        });
+        connect(chat_, &ChatDock::moderate, this, [this](const QString &platform, const QString &room,
+                                                       const QString &id, const QString &author, const QString &action, const QString &reason) {
+            auto *login = platform == "Twitch" ? twitchLogin_ : youtubeLogin_;
+            if (!login->moderationGranted() || (action == "warn" && !login->canWarn())) {
+                QMessageBox::information(chat_, "Moderation", "Open Settings → Viewer → " + platform + " → Chat access → Send messages and moderate.");
+                return;
+            }
+            viewer_->moderate(platform, room, id, author, action, reason);
+        });
+        connect(chat_, &ChatDock::saveOptions, this, [this](const QJsonObject &options) {
+            if (viewerKey_.isEmpty() || !writeProtectedSetting(viewerKey_ + "-Chat", options)) {
+                QMessageBox::warning(chat_, "Chat settings", "Could not save chat settings for this profile.");
+                return;
+            }
+            chat_->configure(options);
+        });
+    }
     connect(viewer_, &LiveViewer::chatSource, this, &CreatoraCompanion::setChatSource);
     connect(viewer_, &LiveViewer::status, viewerStatus_, &QLabel::setText);
     connect(viewer_, &LiveViewer::twitchPermissions, this, [this](const QStringList &missing) {
@@ -554,15 +575,7 @@ void CreatoraCompanion::registerViewers()
     connect(viewer_, &LiveViewer::unauthorized, this, [this](bool twitch) {
         (twitch ? twitchLogin_ : youtubeLogin_)->refresh();
     });
-    connect(viewer_, &LiveViewer::item, this, [this](bool message, const QString &platform, const QString &at, const QString &text) {
-        auto feed = message ? chat_ : events_;
-        if (!feed) return;
-        auto *scroll = feed->verticalScrollBar();
-        const bool follow = scroll->value() == scroll->maximum();
-        const auto time = QDateTime::fromString(at, Qt::ISODate).toLocalTime();
-        feed->appendPlainText(time.toString("HH:mm") + "  " + platform + "  " + text.left(1200).simplified());
-        if (follow) scroll->setValue(scroll->maximum());
-    });
+    if (events_) connect(viewer_, &LiveViewer::item, events_, &EventDock::append);
 }
 
 void CreatoraCompanion::attachMultistream(MultistreamDock *dock)
@@ -589,6 +602,8 @@ void CreatoraCompanion::refreshViewer()
             return QJsonDocument::fromJson(unprotect(QByteArray::fromBase64(data))).object();
         };
         viewerOptions_ = {{"video", read(key)["video"].toString()}};
+        if (chat_) chat_->configure(read(key + "-Chat"));
+        if (events_) events_->configure(read(key + "-Events"));
         twitchLogin_->load(key + "-Twitch", read(key + "-Twitch"));
         youtubeLogin_->load(key + "-YouTube", read(key + "-YouTube"));
         videoId_->setText(viewerOptions_["video"].toString());
@@ -760,7 +775,7 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
         twitchLogin_ = loginRow(true);
         youtubeLogin_ = loginRow(false);
         videoId_ = new QLineEdit(page);
-        videoId_->setPlaceholderText("Optional · defaults to Multistream live video");
+        videoId_->setPlaceholderText("Fallback only · sign in for automatic live detection");
         form->addRow("YouTube live video", videoId_);
         auto *apply = new QPushButton("Save live link", page);
         form->addRow(apply);
@@ -1622,8 +1637,8 @@ void CreatoraCompanion::frontendEvent(enum obs_frontend_event event, void *data)
         self->twitchLogin_->load({}, {});
         self->youtubeLogin_->load({}, {});
         self->videoId_->clear();
-        if (self->chat_) self->chat_->clear();
-        if (self->events_) self->events_->clear();
+        if (self->chat_) self->chat_->clearHistory();
+        if (self->events_) self->events_->configure({});
     }
     if (self->viewer_ && (event == OBS_FRONTEND_EVENT_FINISHED_LOADING || event == OBS_FRONTEND_EVENT_PROFILE_CHANGED)) {
         self->refreshViewer();

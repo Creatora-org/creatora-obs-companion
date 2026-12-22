@@ -16,7 +16,8 @@
 #include "companion-io.hpp"
 
 class QTabWidget;
-class QPlainTextEdit;
+class EventDock;
+class ChatDock;
 class QLineEdit;
 class QLabel;
 class QPushButton;
@@ -51,9 +52,8 @@ private:
     QString viewerKey_;
     QJsonObject viewerOptions_;
     void refreshViewer();
-    QPointer<QPlainTextEdit> chat_, events_;
-    QPointer<QTabWidget> chatTabs_;
-    QSet<QString> nativeChats_;
+    QPointer<ChatDock> chat_;
+    QPointer<EventDock> events_;
     void setChatSource(const QString &platform, const QString &url, bool native);
     QLabel *viewerStatus_ = nullptr;
     QString baseUrl_ = "https://creatora.org";

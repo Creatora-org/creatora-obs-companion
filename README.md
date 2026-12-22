@@ -18,7 +18,15 @@ Open **Creatora Companion → Settings → Features**, select the features you w
 
 ### Chat and Events
 
-These read-only docks connect directly to Twitch and YouTube. They start when OBS finishes loading, even without Creatora pairing. Losing the Creatora connection leaves both viewers running. Switching OBS profiles clears the feeds and loads the new profile's settings.
+These docks connect directly to Twitch and YouTube. They start when OBS finishes loading, even without Creatora pairing. Losing the Creatora connection leaves both viewers running. Switching OBS profiles clears the feeds and loads the new profile's settings.
+
+**Creatora Events** has All, Twitch and YouTube tabs. Click **+** to name a tab, choose a service and select one or more event types. **New subs / members** excludes gifts, resubs, milestones and upgrades. YouTube memberships are paid memberships, not channel follows. New tabs start with matches from the last 500 events. **Clear list** empties only the selected custom tab and leaves its filters active. **Remove tab** deletes that filter. Tab definitions are saved per OBS profile. Lists are session-only and each shows up to 500 entries.
+
+**Creatora Chat** combines native chat in **All** and has separate Twitch and YouTube icon tabs. The gear saves font, size, timestamps, command visibility and a comma-separated bot display-name list per OBS profile. Browser fallback panels stay in their platform tabs and use the website’s own controls.
+
+Twitch messages display channel and global badges. YouTube shows icons for owner, moderator, member and verified roles. To post, choose **Settings → Viewer → Chat access** for each provider. Twitch offers **Send messages** (`user:write:chat`) or **Send messages and moderate**. In **All**, select a single destination. Platform tabs select it automatically. Press Enter or **Send**. A failed send keeps the draft.
+
+For optional moderation, choose **Send messages and moderate**, then switch on **Mod** in the dock. Hover over the icons for permanent ban, 60-second timeout, warning (Twitch only) and delete. Confirm each action or enter a warning reason. Twitch moderation adds `moderator:manage:chat_messages`, `moderator:manage:banned_users` and `moderator:manage:warnings`. YouTube requires `youtube.force-ssl` and the updated Creatora API for web login. Declare this scope in Google Auth Platform and complete any required review before distributing moderation. Regular sign-in stays read-only.
 
 Open **Settings → Viewer** and choose **Sign in with Twitch**. Approve access as the broadcaster in your usual browser. Chat requests `user:read:chat`. Events requests `moderator:read:followers`, `channel:read:subscriptions`, `bits:read` and `channel:read:redemptions`. If you enable additional features later, choose **Reconnect Twitch** to grant the additional permissions.
 
@@ -32,7 +40,7 @@ The bundled Twitch client must be registered as **Public** with the exact redire
 
 ### YouTube through Multistream
 
-The viewer checks destinations every 15 seconds. When signed into YouTube it compares a running destination’s key locally with the streams bound to active broadcasts. The viewer sends neither the destination key nor its digest in discovery requests. With no running output it uses the signed-in channel’s active broadcast.
+The viewer checks destinations every 15 seconds. When signed into YouTube it compares a running destination’s key locally with the streams bound to active broadcasts. The viewer sends neither the destination key nor its digest in discovery requests. When broadcasts overlap it chooses the latest start on the matching key, including unlisted streams. With no running output it uses the signed-in channel’s newest active broadcast.
 
 For public chat, enter the broadcast URL under **YouTube live video** in the Multistream destination. An explicit link under **Viewer** overrides the destination link. Update it for each new video.
 

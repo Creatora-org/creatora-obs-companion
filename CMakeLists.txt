@@ -78,6 +78,11 @@ add_library(creatora-obs-companion MODULE
   src/companion.cpp
   src/viewer-login.cpp
   src/viewer-login.hpp
+  src/event-dock.cpp
+  src/event-dock.hpp
+  src/chat-dock.cpp
+  src/chat-dock.hpp
+  src/broadcast-order.hpp
   src/live-viewer.cpp
   src/live-viewer.hpp
   src/companion.hpp

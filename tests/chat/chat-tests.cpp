@@ -1,0 +1,180 @@
+#include "broadcast-order.hpp"
+#include "chat-dock.hpp"
+#include "event-dock.hpp"
+#include <QDialogButtonBox>
+#include <QPushButton>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QVBoxLayout>
+#include <QMessageBox>
+#include <QStackedWidget>
+#include <QtTest>
+
+class ChatTests : public QObject {
+    Q_OBJECT
+private slots:
+    void overlap()
+    {
+        auto broadcast = [](QString id, QString start, QString end = {}) {
+            return QJsonObject{{"id", id}, {"contentDetails", QJsonObject{{"boundStreamId", "shared"}}},
+                {"snippet", QJsonObject{{"actualStartTime", start}, {"actualEndTime", end}}}};
+        };
+        auto old = broadcast("old", "2026-03-01T10:00:00Z");
+        auto fresh = broadcast("new", "2026-03-01T12:01:00+02:00");
+        auto ended = broadcast("ended", "2026-03-01T10:02:00Z", "2026-03-01T10:03:00Z");
+        QCOMPARE(newestBroadcasts({old, fresh, ended}), QJsonArray({fresh, old}));
+        QCOMPARE(newestBroadcasts({fresh, old}), QJsonArray({fresh, old}));
+    }
+    void eventTabs()
+    {
+        QJsonObject saved;
+        EventDock dock(nullptr, [&](const QJsonObject &options) { saved = options; return true; });
+        dock.resize(420, 230);
+        dock.show();
+        QCOMPARE(dock.count(), 3);
+        auto feed = [&](int i) {
+            return i < 3 ? qobject_cast<QTextBrowser *>(dock.widget(i)) : dock.widget(i)->findChild<QTextBrowser *>();
+        };
+        dock.append("Twitch", "channel.subscribe", {}, "Alice", "1");
+        dock.append("Twitch", "channel.subscription.message", {}, "Resub", "2");
+        dock.append("Twitch", "gift.received", {}, "Gift", "3");
+        dock.append("YouTube", "newSponsorEvent", {}, "Bob", "1");
+        dock.append("YouTube", "membership.upgrade", {}, "Upgrade", "2");
+        QVERIFY(!feed(1)->toPlainText().contains("Bob"));
+        QVERIFY(!feed(2)->toPlainText().contains("Alice"));
+        auto create = [&](QString name, int service) {
+            static_cast<QPushButton *>(dock.cornerWidget())->click();
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit *>()->setText(name);
+            dialog->findChild<QComboBox *>()->setCurrentIndex(service);
+            for (auto *box : dialog->findChildren<QCheckBox *>())
+                if (box->text() == "New subs / members") box->setChecked(true);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        };
+        create("New subs", 0);
+        create("Twitch subs", 1);
+        QCOMPARE(dock.count(), 5);
+        QCOMPARE(feed(3)->document()->blockCount(), 2);
+        QVERIFY(feed(3)->toPlainText().contains("Alice"));
+        QVERIFY(feed(3)->toPlainText().contains("Bob"));
+        QCOMPARE(feed(4)->document()->blockCount(), 1);
+        QVERIFY(feed(4)->toPlainText().contains("Alice"));
+        dock.setCurrentIndex(3);
+        for (auto *button : dock.widget(3)->findChildren<QPushButton *>())
+            if (button->text() == "Clear list") button->click();
+        dock.append("Twitch", "channel.subscribe", {}, "Alice", "1");
+        QVERIFY(feed(3)->toPlainText().isEmpty());
+        QVERIFY(feed(4)->toPlainText().contains("Alice"));
+        QCOMPARE(feed(0)->document()->blockCount(), 5);
+        dock.append("Twitch", "channel.subscribe", {}, "<Carol>", "4");
+        QVERIFY(feed(3)->toPlainText().contains("<Carol>"));
+        QCOMPARE(feed(3)->document()->blockCount(), 1);
+        dock.configure({});
+        QCOMPARE(dock.count(), 3);
+        QVERIFY(feed(0)->toPlainText().isEmpty());
+        dock.configure(saved);
+        QCOMPARE(dock.count(), 5);
+        QCOMPARE(dock.tabText(3), "New subs");
+        dock.append("YouTube", "newSponsorEvent", {}, "Bob", "1");
+        QVERIFY(feed(3)->toPlainText().contains("Bob"));
+        QVERIFY(feed(4)->toPlainText().isEmpty());
+    }
+    void composer()
+    {
+        QWidget panel;
+        auto *layout = new QVBoxLayout(&panel);
+        ChatDock dock(&panel);
+        layout->addWidget(&dock);
+        auto *composer = dock.composer(&panel);
+        layout->addWidget(composer);
+        auto *field = composer->findChild<QLineEdit *>();
+        auto *target = composer->findChild<QComboBox *>();
+        QSignalSpy sent(&dock, &ChatDock::sendChat);
+        dock.setCurrentIndex(2);
+        QVERIFY(!target->isEnabled());
+        field->setText("hello");
+        emit field->returnPressed();
+        QCOMPARE(sent.count(), 1);
+        QCOMPARE(sent.first().at(0).toString(), "YouTube");
+        dock.sent("Failed");
+        QCOMPARE(field->text(), "hello");
+        dock.setCurrentIndex(0);
+        QVERIFY(target->isEnabled());
+        target->setCurrentIndex(0);
+        emit field->returnPressed();
+        QCOMPARE(sent.last().at(0).toString(), "Twitch");
+        dock.sent({});
+        QVERIFY(field->text().isEmpty());
+        panel.resize(420, 220);
+        panel.show();
+        dock.findChild<QCheckBox *>()->setChecked(true);
+        dock.append("YouTube", "2026-03-01T10:00:00Z", "@User", "test", "1", "u", "r", {"Owner", "Verified"});
+        dock.append("Twitch", "2026-03-01T10:00:01Z", "Streamer", "hello", "2", "u", "t", {"t/artist/1"});
+        QImage badge(36, 36, QImage::Format_RGB32);
+        badge.fill(Qt::magenta);
+        dock.badgeReady("t/artist/1", "Artist", badge);
+        auto *feed = dock.widget(0)->findChild<QTextBrowser *>();
+        QTRY_VERIFY(feed->toHtml().contains("icon:t/artist/1"));
+        QVERIFY(feed->toHtml().contains("icon:Owner"));
+        auto cursor = feed->document()->find(QString(QChar::ObjectReplacementCharacter));
+        QVERIFY(!cursor.isNull());
+        if (qEnvironmentVariableIsSet("CHAT_PREVIEW")) panel.grab().save(qEnvironmentVariable("CHAT_PREVIEW"));
+        QCOMPARE(cursor.charFormat().verticalAlignment(), QTextCharFormat::AlignMiddle);
+        QSet<QString> links;
+        for (int y = 0; y < feed->viewport()->height(); y += 3)
+            for (int x = 0; x < feed->viewport()->width(); x += 3)
+                links.insert(feed->anchorAt({x,y}));
+        QVERIFY(links.contains("ban:1"));
+        QVERIFY(links.contains("timeout:1"));
+        QVERIFY(links.contains("delete:1"));
+        QVERIFY(!links.contains("warn:1"));
+        QVERIFY(links.contains("warn:2"));
+    }
+    void chats()
+    {
+        ChatDock dock(nullptr);
+        auto feed = [&](int i) { return dock.widget(i)->findChild<QTextBrowser *>(); };
+        QCOMPARE(dock.count(), 3);
+        dock.append("Twitch", {}, "User", "<b>hello</b>", "1", "u", "r");
+        dock.append("YouTube", {}, "Nightbot", "automated", "1", "u", "y");
+        dock.append("YouTube", {}, "User", "!command", "2", "u", "y");
+        QVERIFY(feed(0)->toPlainText().contains("<b>hello</b>"));
+        QVERIFY(!feed(1)->toPlainText().contains("automated"));
+        QVERIFY(!feed(2)->toPlainText().contains("hello"));
+        QVERIFY(feed(2)->toPlainText().contains("automated"));
+        dock.configure({{"commands", false}, {"showBots", false}, {"size", 16}});
+        QCOMPARE(feed(0)->font().pointSize(), 16);
+        QVERIFY(feed(2)->toPlainText().isEmpty());
+        QVERIFY(!feed(0)->toHtml().contains("delete:1"));
+        dock.findChild<QCheckBox *>()->setChecked(true);
+        QVERIFY(feed(0)->toHtml().contains("delete:1"));
+        QSignalSpy action(&dock, &ChatDock::moderate);
+        emit feed(1)->anchorClicked(QUrl("delete:1"));
+        auto *confirm = dock.findChild<QMessageBox *>();
+        QVERIFY(confirm);
+        QCOMPARE(action.count(), 0);
+        confirm->done(QMessageBox::Yes);
+        QCOMPARE(action.count(), 1);
+        QCOMPARE(action.first().at(2).toString(), "1");
+        QCOMPARE(action.first().at(4).toString(), "delete");
+        emit feed(0)->anchorClicked(QUrl("timeout:1"));
+        for (auto *box : dock.findChildren<QMessageBox *>())
+            if (box->isVisible()) box->done(QMessageBox::Yes);
+        QCOMPARE(action.count(), 2);
+        QCOMPARE(action.last().at(4).toString(), "timeout");
+        dock.removeMessage("Twitch", "r", "1");
+        QVERIFY(feed(0)->toPlainText().isEmpty());
+        dock.configure({});
+        QVERIFY(feed(0)->toPlainText().contains("automated"));
+        dock.clearHistory();
+        QVERIFY(feed(2)->toPlainText().isEmpty());
+        for (int i = 0; i <= 500; ++i)
+            dock.append(i == 0 ? "YouTube" : "Twitch", {}, "User", QString::number(i), {}, {}, {});
+        QVERIFY(feed(2)->toPlainText().isEmpty());
+        QCOMPARE(feed(0)->document()->blockCount(), 500);
+    }
+};
+QTEST_MAIN(ChatTests)
+#include "chat-tests.moc"

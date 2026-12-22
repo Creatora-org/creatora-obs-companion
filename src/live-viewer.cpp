@@ -1,4 +1,5 @@
 #include "live-viewer.hpp"
+#include "broadcast-order.hpp"
 #include <QDateTime>
 #include <QCryptographicHash>
 #include <QHash>
@@ -36,22 +37,85 @@ protected:
         return false;
     }
 
-    void request(QNetworkRequest req, Result done, const Json &body = {})
+    void request(QNetworkRequest req, Result done, const Json &body = {}, bool remove = false)
     {
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(15000);
         if (!token.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token.toUtf8());
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-        auto *reply = body.isEmpty() ? network.get(req) : network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+        auto *reply = remove ? network.deleteResource(req) : body.isEmpty() ? network.get(req) : network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [this, reply, done] {
             reply->deleteLater();
             const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             if (code == 401 && !token.isEmpty()) emit viewer->unauthorized(reply->url().host() != "www.googleapis.com");
             const auto doc = QJsonDocument::fromJson(reply->readAll());
-            done(code >= 200 && code < 300 && !doc.isObject() ? 0 : code, doc.object());
+            done(code >= 200 && code < 300 && code != 204 && !doc.isObject() ? 0 : code, doc.object());
         });
     }
 public:
+    void moderate(const QString &platform, const QString &room, const QString &message, const QString &author,
+                  const QString &action, const QString &reason, const QString &client = {})
+    {
+        const bool twitch = platform == "Twitch";
+        const bool remove = action == "delete";
+        const bool warn = action == "warn";
+        if (!remove && action != "ban" && action != "timeout" && !(warn && twitch && !reason.isEmpty())) return;
+        QUrl url(twitch ? "https://api.twitch.tv/helix/moderation/" + QString(remove ? "chat" : warn ? "warnings" : "bans")
+                        : "https://www.googleapis.com/youtube/v3/liveChat/" + QString(remove ? "messages" : "bans"));
+        QUrlQuery query;
+        Json body;
+        if (twitch) {
+            query.addQueryItem("broadcaster_id", room);
+            query.addQueryItem("moderator_id", room);
+            if (remove) query.addQueryItem("message_id", message);
+            else {
+                Json data{{"user_id", author}};
+                if (action == "timeout") data.insert("duration", 60);
+                if (warn) data.insert("reason", reason);
+                body.insert("data", data);
+            }
+        } else if (remove) query.addQueryItem("id", message);
+        else {
+            query.addQueryItem("part", "snippet");
+            Json snippet{{"liveChatId", room}, {"type", action == "ban" ? "permanent" : "temporary"},
+                         {"bannedUserDetails", Json{{"channelId", author}}}};
+            if (action == "timeout") snippet.insert("banDurationSeconds", 60);
+            body.insert("snippet", snippet);
+        }
+        url.setQuery(query);
+        QNetworkRequest req(url);
+        if (twitch) req.setRawHeader("Client-Id", client.toUtf8());
+        request(req, [this, platform, room, message, action](int code, const Json &) {
+            if (code < 200 || code >= 300) emit viewer->moderationError(platform + " " + action +
+                " failed (" + QString::number(code) + "). Check moderator permissions in Settings → Viewer.");
+            else if (action != "warn") emit viewer->removed(platform, room, message);
+        }, body, remove);
+    }
+
+    void send(const QString &text, const QString &room, const QString &client = {})
+    {
+        if (room.isEmpty()) { emit viewer->sent("No active chat on this platform."); return; }
+        const bool twitch = !client.isEmpty();
+        QNetworkRequest req(QUrl(twitch ? "https://api.twitch.tv/helix/chat/messages"
+            : "https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet"));
+        if (twitch) req.setRawHeader("Client-Id", client.toUtf8());
+        const Json body = twitch ? Json{{"broadcaster_id", room}, {"sender_id", room}, {"message", text}}
+            : Json{{"snippet", Json{{"liveChatId", room}, {"type", "textMessageEvent"},
+                                     {"textMessageDetails", Json{{"messageText", text}}}}}};
+        const auto interrupted = connect(this, &QObject::destroyed, viewer, [v = viewer] {
+            emit v->sent("Connection changed. Check chat before retrying.");
+        });
+        request(req, [this, twitch, interrupted](int code, const Json &data) {
+            disconnect(interrupted);
+            const auto results = data["data"].toArray();
+            const auto result = results.isEmpty() ? Json{} : results.first().toObject();
+            if (code < 200 || code >= 300) emit viewer->sent("Send failed (" + QString::number(code) + "). Check chat access.");
+            else if (twitch && !result["is_sent"].toBool())
+                emit viewer->sent(result["drop_reason"].toObject()["message"].toString("Twitch rejected this message."));
+            else emit viewer->sent({});
+        }, body);
+    }
+
     Session(LiveViewer *parent, bool c, bool e, const QString &t, Status s)
         : QObject(parent), viewer(parent), chat(c), events(e), token(t), status(s) {}
 };
@@ -65,6 +129,54 @@ class Twitch final : public Session {
     bool canChat = false, legacyChat = false, joined = false;
     QString eventStatus;
     QStringList missing, rejected;
+
+    QHash<QString, Json> badgeVersions;
+    QSet<QString> wanted, fetched;
+    int catalogs = 0;
+
+    void fetchBadge(const QString &key)
+    {
+        if (fetched.contains(key)) return;
+        if (catalogs < 2) { wanted.insert(key); return; }
+        const auto badge = badgeVersions.value(key);
+        const QUrl url(badge["image_url_2x"].toString());
+        if (url.scheme() != "https" || url.host() != "static-cdn.jtvnw.net") return;
+        fetched.insert(key);
+        // Never attach the Helix bearer token to CDN requests.
+        QNetworkRequest req(url);
+        req.setTransferTimeout(10000);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        auto *reply = network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, key, badge] {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError) return;
+            const auto image = QImage::fromData(reply->readAll());
+            if (!image.isNull()) emit viewer->badgeReady(key, badge["title"].toString(), image);
+        });
+    }
+
+    void loadBadges()
+    {
+        for (bool global : {true, false}) {
+            QNetworkRequest req(QUrl("https://api.twitch.tv/helix/chat/badges" +
+                (global ? QString("/global") : "?broadcaster_id=" + user)));
+            req.setRawHeader("Client-Id", client.toUtf8());
+            request(req, [this, global](int, const Json &data) {
+                for (const auto &entry : data["data"].toArray()) {
+                    const auto set = entry.toObject();
+                    for (const auto &value : set["versions"].toArray()) {
+                        const auto version = value.toObject();
+                        const auto key = user + "/" + set["set_id"].toString() + "/" + version["id"].toString();
+                        if (!global || !badgeVersions.contains(key)) badgeVersions.insert(key, version);
+                    }
+                }
+                if (++catalogs == 2) {
+                    for (const auto &key : std::as_const(wanted)) fetchBadge(key);
+                    wanted.clear();
+                }
+            });
+        }
+    }
 
     void selectChat()
     {
@@ -102,8 +214,8 @@ class Twitch final : public Session {
                 const auto start = line.indexOf(prefix);
                 const auto endName = line.indexOf('!');
                 if (line.startsWith(':') && start > endName && endName > 1)
-                    emit viewer->item(true, "Twitch", QDateTime::currentDateTimeUtc().toString(Qt::ISODate),
-                                      line.mid(1, endName - 1) + ": " + line.mid(start + prefix.size()));
+                    emit viewer->chatMessage("Twitch", QDateTime::currentDateTimeUtc().toString(Qt::ISODate),
+                                             line.mid(1, endName - 1), line.mid(start + prefix.size()), {}, {}, user, {});
             }
         }
     }
@@ -147,6 +259,7 @@ class Twitch final : public Session {
             emit viewer->twitchPermissions(missing);
             canChat = chat && scopes.contains("user:read:chat");
             legacyChat = chat && !canChat && scopes.contains("chat:read");
+            if (canChat && !catalogs) loadBadges();
             selectChat();
             if (legacyChat) {
                 irc.open(QUrl("wss://irc-ws.chat.twitch.tv:443"));
@@ -232,28 +345,45 @@ class Twitch final : public Session {
             return;
         }
         if (kind != "notification") return;
-        const auto type = meta["subscription_type"].toString();
+        auto type = meta["subscription_type"].toString();
         const auto e = payload["event"].toObject();
         const auto name = e["user_name"].toString("Anonymous");
         const bool message = type == "channel.chat.message";
         if (message ? !chat : !events) return;
         QString text;
-        if (message) text = e["chatter_user_name"].toString() + ": " + e["message"].toObject()["text"].toString();
-        else if (type == "stream.online") text = "Broadcast started";
+        if (message) {
+            QStringList badges;
+            for (const auto &value : e["badges"].toArray()) {
+                const auto badge = value.toObject();
+                const auto key = user + "/" + badge["set_id"].toString() + "/" + badge["id"].toString();
+                fetchBadge(key);
+                badges << key;
+            }
+            emit viewer->chatMessage("Twitch", meta["message_timestamp"].toString(), e["chatter_user_name"].toString(),
+                e["message"].toObject()["text"].toString(), e["message_id"].toString(), e["chatter_user_id"].toString(), user, badges);
+            return;
+        }
+        if (type == "stream.online") text = "Broadcast started";
         else if (type == "stream.offline") text = "Broadcast ended";
         else if (type == "channel.update") text = "Stream updated · " + e["title"].toString() + " · " + e["category_name"].toString();
         else if (type == "channel.raid") text = QString("Raid · %1 (%2)").arg(e["from_broadcaster_user_name"].toString()).arg(e["viewers"].toInt());
         else if (type == "channel.follow") text = "Follow · " + name;
-        else if (type == "channel.subscribe") text = "Subscription · " + name;
+        else if (type == "channel.subscribe") {
+            if (e["is_gift"].toBool()) type = "gift.received";
+            text = (type == "gift.received" ? "Gift received · " : "Subscription · ") + name;
+        }
         else if (type == "channel.subscription.message") text = name + " resubscribed";
         else if (type == "channel.subscription.gift") text = QString("%1 gifted %2 subscriptions").arg(name).arg(e["total"].toInt());
         else if (type == "channel.cheer") text = QString("%1 · %2 bits · ").arg(name).arg(e["bits"].toInt()) + e["message"].toString();
         else if (type == "channel.channel_points_custom_reward_redemption.add")
             text = name + " redeemed " + e["reward"].toObject()["title"].toString();
-        if (!text.isEmpty()) emit viewer->item(message, "Twitch", meta["message_timestamp"].toString(), text);
+        if (!text.isEmpty()) emit viewer->item("Twitch", type, meta["message_timestamp"].toString(), text, meta["message_id"].toString());
     }
 public:
     using Session::Session;
+    bool matches(const QString &room) const { return room == user; }
+    void post(const QString &text) { send(text, user, client); }
+    QString clientId() const { return client; }
     void start()
     {
         retry.setSingleShot(true);
@@ -275,7 +405,7 @@ public:
 
 class YouTube final : public Session {
     QTimer discovery, messages;
-    QString apiKey, video, active, title, chatId, cursor, matchedStream;
+    QString apiKey, video, active, title, chatId, cursor, matchedStream, endedChat;
     QByteArray keyDigest;
 
     void get(const QString &resource, const QUrlQuery &query, Result done)
@@ -296,7 +426,8 @@ class YouTube final : public Session {
             : "Unavailable (" + QString::number(code) + ") · retrying");
         messages.stop();
         chatId.clear();
-        discovery.start(code == 403 ? 300000 : 60000);
+        if (code == 404 || code == 410) cursor.clear();
+        discovery.start(code == 403 ? 300000 : 15000);
     }
 
     void discover()
@@ -311,7 +442,8 @@ class YouTube final : public Session {
         } else query.addQueryItem("id", video);
         get(oauth ? "liveBroadcasts" : "videos", query, [this, oauth](int code, const Json &data) {
             if (code != 200) { failure(code); return; }
-            const auto items = data["items"].toArray();
+            auto items = data["items"].toArray();
+            if (oauth) items = newestBroadcasts(items);
             if (!oauth && items.isEmpty()) { failure(404); return; }
             if (oauth && !keyDigest.isEmpty() && !items.isEmpty()) {
                 matchBroadcast(items);
@@ -332,7 +464,7 @@ class YouTube final : public Session {
                 showBroadcast(item, true);
                 return;
             }
-            broadcasts.insert(id, item);
+            if (!broadcasts.contains(id)) broadcasts.insert(id, item);
         }
         if (broadcasts.isEmpty()) {
             showBroadcast({}, true);
@@ -367,26 +499,42 @@ class YouTube final : public Session {
         const QString id = live ? item["id"].toString() : QString();
         const auto nextTitle = snippet["title"].toString();
         const auto now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-        if (events && active != id && !active.isEmpty()) emit viewer->item(false, "YouTube", now, "Broadcast ended · " + title);
+        if (events && active != id && !active.isEmpty()) emit viewer->item("YouTube", "stream.offline", now, "Broadcast ended · " + title, {});
         if (events && !id.isEmpty() && (active != id || title != nextTitle))
-            emit viewer->item(false, "YouTube", now, (active != id ? "Broadcast live · " : "Stream updated · ") + nextTitle);
+            emit viewer->item("YouTube", active != id ? "stream.online" : "channel.update", now,
+                         (active != id ? "Broadcast live · " : "Stream updated · ") + nextTitle, {});
         if (active != id) {
+            if (chat && oauth) emit viewer->chatSource("YouTube", {}, true);
+            messages.stop();
+            chatId.clear();
             cursor.clear();
             seen.clear();
         }
         active = id;
         title = nextTitle;
-        discovery.start(60000);
+        discovery.start(15000);
         const auto next = oauth ? snippet["liveChatId"].toString() : details["activeLiveChatId"].toString();
-        if (!live || !chat || next.isEmpty()) {
-            status(!live ? "Waiting for broadcast" : !chat ? "Live" : "Live · chat unavailable");
+        if (!live || (!chat && !events) || next.isEmpty() || next == endedChat) {
+            status(!live ? "Waiting for broadcast" : "Live · chat unavailable");
             messages.stop();
             chatId.clear();
         } else if (chatId != next) {
+            messages.stop();
+            if (!chatId.isEmpty()) cursor.clear();
             chatId = next;
             status("Connecting to chat…");
             read();
         }
+    }
+
+    void chatEnded()
+    {
+        endedChat = chatId;
+        messages.stop();
+        chatId.clear();
+        cursor.clear();
+        status("Waiting for next broadcast");
+        discovery.start(5000);
     }
 
     void read()
@@ -399,25 +547,49 @@ class YouTube final : public Session {
         get("liveChat/messages", query, [this, id = chatId](int code, const Json &data) {
             if (chatId != id) return;
             if (code != 200) {
+                const auto errors = data["error"].toObject()["errors"].toArray();
+                for (const auto &error : errors) {
+                    const auto reason = error.toObject()["reason"].toString();
+                    if (reason == "liveChatEnded" || reason == "liveChatDisabled") {
+                        chatEnded();
+                        return;
+                    }
+                }
                 if (code == 400) cursor.clear();
                 failure(code);
                 return;
             }
-            emit viewer->chatSource("YouTube", {}, true);
-            status("Chat live");
+            if (chat) emit viewer->chatSource("YouTube", {}, true);
+            status(chat ? "Chat live" : "Events live");
             for (const auto value : data["items"].toArray()) {
                 const auto message = value.toObject();
                 if (duplicate(message["id"].toString())) continue;
                 const auto snippet = message["snippet"].toObject();
                 const auto text = snippet["displayMessage"].toString();
-                if (text.isEmpty() || !snippet["hasDisplayContent"].toBool(true)) continue;
                 const auto author = message["authorDetails"].toObject()["displayName"].toString("YouTube");
                 const auto time = snippet["publishedAt"].toString();
-                emit viewer->item(true, "YouTube", time, author + ": " + text);
                 const auto type = snippet["type"].toString();
                 if (events && (type == "superChatEvent" || type == "superStickerEvent" ||
-                    type == "newSponsorEvent" || type == "membershipGiftingEvent"))
-                    emit viewer->item(false, "YouTube", time, author + " · " + text);
+                    type == "newSponsorEvent" || type == "membershipGiftingEvent" ||
+                    type == "memberMilestoneChatEvent" || type == "giftMembershipReceivedEvent"))
+                {
+                    const bool upgrade = type == "newSponsorEvent" && snippet["newSponsorDetails"].toObject()["isUpgrade"].toBool();
+                    emit viewer->item("YouTube", upgrade ? QString("membership.upgrade") : type, time,
+                                      author + (text.isEmpty() ? QString() : " · " + text), message["id"].toString());
+                }
+                if (!chat || text.isEmpty() || !snippet["hasDisplayContent"].toBool(true)) continue;
+                const auto details = message["authorDetails"].toObject();
+                QStringList badges;
+                if (details["isChatOwner"].toBool()) badges << "Owner";
+                if (details["isChatModerator"].toBool()) badges << "Moderator";
+                if (details["isChatSponsor"].toBool()) badges << "Member";
+                if (details["isVerified"].toBool()) badges << "Verified";
+                emit viewer->chatMessage("YouTube", time, author, text, message["id"].toString(),
+                    details["channelId"].toString(), chatId, badges);
+            }
+            if (data.contains("offlineAt")) {
+                chatEnded();
+                return;
             }
             cursor = data["nextPageToken"].toString();
             messages.start(qMax(3000, data["pollingIntervalMillis"].toInt(5000)));
@@ -425,6 +597,8 @@ class YouTube final : public Session {
     }
 public:
     using Session::Session;
+    void post(const QString &text) { send(text, chatId); }
+    bool matches(const QString &room) const { return room == chatId; }
     void start(const QString &key, const QString &id, const QByteArray &digest)
     {
         keyDigest = digest;
@@ -456,6 +630,26 @@ QString LiveViewer::youtubeVideoId(const QString &input)
         else if (url.path() == "/watch" || url.path() == "/live_chat") value = QUrlQuery(url).queryItemValue("v");
     }
     return id.match(value).hasMatch() ? value : QString();
+}
+
+void LiveViewer::sendChat(const QString &platform, const QString &text)
+{
+    if (platform == "Twitch" && twitchSession_) static_cast<Twitch *>(twitchSession_)->post(text);
+    else if (platform == "YouTube" && youtubeSession_) static_cast<YouTube *>(youtubeSession_)->post(text);
+    else emit sent("Connect this account in Settings → Viewer.");
+}
+
+void LiveViewer::moderate(const QString &platform, const QString &room, const QString &message,
+                          const QString &author, const QString &action, const QString &reason)
+{
+    auto *tw = static_cast<Twitch *>(twitchSession_);
+    auto *yt = static_cast<YouTube *>(youtubeSession_);
+    if (room.isEmpty() || message.isEmpty() || (action != "delete" && author.isEmpty())) return;
+    if (platform == "Twitch" && tw && tw->matches(room))
+        tw->moderate(platform, room, message, author, action, reason, tw->clientId());
+    else if (platform == "YouTube" && yt && yt->matches(room))
+        yt->moderate(platform, room, message, author, action, reason);
+    else emit moderationError("This chat is no longer active.");
 }
 
 void LiveViewer::report()

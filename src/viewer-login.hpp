@@ -18,6 +18,9 @@ public:
     void load(const QString &key, const QJsonObject &saved);
     QString accessToken() const;
     void refresh();
+    bool moderationGranted() const;
+    bool canSend() const;
+    bool canWarn() const;
 signals:
     void changed();
 private:
@@ -33,7 +36,10 @@ private:
     QTimer timeout_, renew_;
     int generation_ = 0;
     bool busy_ = false, blocked_ = false;
-    void begin();
+    QStringList requestedScopes(bool moderate) const;
+    bool moderating_ = false;
+    bool writing_ = false;
+    void begin(bool moderate = false, bool write = false);
     void acceptCallback();
     void exchange(const QString &code);
     void finish(const QString &message);
