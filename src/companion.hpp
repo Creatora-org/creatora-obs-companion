@@ -15,6 +15,8 @@
 #include "bitrate-switcher.hpp"
 #include "companion-io.hpp"
 
+class QTabWidget;
+class QPlainTextEdit;
 class QLineEdit;
 class QLabel;
 class QPushButton;
@@ -26,6 +28,9 @@ class QTableWidget;
 class QFormLayout;
 class QMenu;
 class CompanionApplications;
+class LiveViewer;
+class ViewerLogin;
+class MultistreamDock;
 
 class CreatoraCompanion final : public QWidget {
     Q_OBJECT
@@ -33,7 +38,24 @@ public:
     explicit CreatoraCompanion(QWidget *parent = nullptr);
     ~CreatoraCompanion() override;
     void shutdown();
+    bool multistreamEnabled() const { return features_.contains("Multistream"); }
+    void registerViewers();
+    void attachMultistream(MultistreamDock *dock);
 private:
+    QSet<QString> features_;
+    LiveViewer *viewer_ = nullptr;
+    QTimer viewerTimer_;
+    QPointer<MultistreamDock> multistream_;
+    ViewerLogin *twitchLogin_ = nullptr, *youtubeLogin_ = nullptr;
+    QLineEdit *videoId_ = nullptr;
+    QString viewerKey_;
+    QJsonObject viewerOptions_;
+    void refreshViewer();
+    QPointer<QPlainTextEdit> chat_, events_;
+    QPointer<QTabWidget> chatTabs_;
+    QSet<QString> nativeChats_;
+    void setChatSource(const QString &platform, const QString &url, bool native);
+    QLabel *viewerStatus_ = nullptr;
     QString baseUrl_ = "https://creatora.org";
     QString deviceId_, accessToken_, refreshToken_, refreshRequestId_, pairingId_, verifier_;
     QLabel *status_ = nullptr, *pairingCode_ = nullptr, *updateInfo_ = nullptr;

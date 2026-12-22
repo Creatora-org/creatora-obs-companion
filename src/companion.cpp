@@ -1,4 +1,7 @@
 #include "companion.hpp"
+#include "live-viewer.hpp"
+#include "viewer-login.hpp"
+#include "multistream.hpp"
 #include "companion-applications.hpp"
 #include <obs.h>
 #include <obs-frontend-api.h>
@@ -17,6 +20,7 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QFormLayout>
 #include <QFile>
 #include <QFileDialog>
@@ -43,6 +47,11 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QPlainTextEdit>
+#include <QScrollBar>
+#ifdef CREATORA_BROWSER_PANELS
+#include <browser-panel.hpp>
+#endif
 #include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -472,6 +481,129 @@ QString CreatoraCompanion::randomString()
     return QString::fromLatin1(bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
 }
 
+void CreatoraCompanion::setChatSource(const QString &platform, const QString &url, bool native)
+{
+    if (!chatTabs_ || !chat_) return;
+    if (native) nativeChats_.insert(platform);
+    else nativeChats_.remove(platform);
+    for (int i = 1; i < chatTabs_->count(); ++i) {
+        if (chatTabs_->tabText(i) != platform) continue;
+        auto *page = chatTabs_->widget(i);
+        if (page->property("chatUrl").toString() == url) return;
+        chatTabs_->removeTab(i);
+        delete page;
+        break;
+    }
+    if (!url.isEmpty()) {
+        auto *page = new QWidget(chatTabs_);
+        page->setProperty("chatUrl", url);
+        auto *layout = new QVBoxLayout(page);
+        layout->setContentsMargins(0, 0, 0, 0);
+#ifdef CREATORA_BROWSER_PANELS
+        std::unique_ptr<QCef> cef(obs_browser_init_panel());
+        if (cef && obs_browser_qcef_version() >= 2) {
+            cef->init_browser();
+            if (auto *browser = cef->create_widget(page, url.toStdString())) layout->addWidget(browser);
+        }
+#endif
+        if (!layout->count()) {
+            auto *open = new QPushButton("Open " + platform + " chat in browser", page);
+            connect(open, &QPushButton::clicked, page, [url] { QDesktopServices::openUrl(QUrl(url)); });
+            layout->addWidget(open);
+        }
+        chatTabs_->addTab(page, platform);
+    }
+    chatTabs_->setTabVisible(0, !nativeChats_.isEmpty() || chatTabs_->count() == 1);
+    chatTabs_->tabBar()->setVisible(chatTabs_->count() > (chatTabs_->isTabVisible(0) ? 1 : 2));
+    chatTabs_->setTabText(0, nativeChats_.size() == 1 ? *nativeChats_.cbegin() : QStringLiteral("Chat"));
+}
+
+void CreatoraCompanion::registerViewers()
+{
+    auto add = [this](const char *id, const char *title, QPointer<QPlainTextEdit> &feed) {
+        auto *panel = new QWidget;
+        auto *layout = new QVBoxLayout(panel);
+        layout->setContentsMargins(4, 4, 4, 4);
+        feed = new QPlainTextEdit(panel);
+        feed->setReadOnly(true);
+        feed->setMaximumBlockCount(500);
+        feed->setPlaceholderText("Waiting for live activity…");
+        if (&feed == &chat_) {
+            chatTabs_ = new QTabWidget(panel);
+            chatTabs_->addTab(feed, "Chat");
+            chatTabs_->tabBar()->hide();
+            layout->addWidget(chatTabs_);
+        } else layout->addWidget(feed);
+        if (!obs_frontend_add_dock_by_id(id, title, panel)) {
+            delete panel;
+            blog(LOG_WARNING, "[Creatora] Failed to register %s", title);
+        }
+    };
+    if (features_.contains("Chat")) add("creatora-chat", "Creatora Chat", chat_);
+    if (features_.contains("Events")) add("creatora-events", "Creatora Events", events_);
+    if (!chat_ && !events_) return;
+    viewer_ = new LiveViewer(!chat_.isNull(), !events_.isNull(), this);
+    connect(viewer_, &LiveViewer::chatSource, this, &CreatoraCompanion::setChatSource);
+    connect(viewer_, &LiveViewer::status, viewerStatus_, &QLabel::setText);
+    connect(viewer_, &LiveViewer::twitchPermissions, this, [this](const QStringList &missing) {
+        QStringList names;
+        for (const auto &entry : missing) names << entry.section(" (", 0, 0);
+        if (events_) events_->setPlaceholderText(missing.isEmpty() ? "Waiting for live activity…"
+            : "Twitch permissions needed for " + names.join(", ") + ".\nSettings → Viewer → Reconnect Twitch");
+    });
+    connect(viewer_, &LiveViewer::unauthorized, this, [this](bool twitch) {
+        (twitch ? twitchLogin_ : youtubeLogin_)->refresh();
+    });
+    connect(viewer_, &LiveViewer::item, this, [this](bool message, const QString &platform, const QString &at, const QString &text) {
+        auto feed = message ? chat_ : events_;
+        if (!feed) return;
+        auto *scroll = feed->verticalScrollBar();
+        const bool follow = scroll->value() == scroll->maximum();
+        const auto time = QDateTime::fromString(at, Qt::ISODate).toLocalTime();
+        feed->appendPlainText(time.toString("HH:mm") + "  " + platform + "  " + text.left(1200).simplified());
+        if (follow) scroll->setValue(scroll->maximum());
+    });
+}
+
+void CreatoraCompanion::attachMultistream(MultistreamDock *dock)
+{
+    multistream_ = dock;
+}
+
+void CreatoraCompanion::refreshViewer()
+{
+    if (!viewer_ || shuttingDown_) return;
+    auto *profile = obs_frontend_get_profile_config();
+    if (!profile) return;
+    char *raw = obs_frontend_get_current_profile_path();
+    if (!raw) return;
+    const auto key = "viewer/" + QString::fromLatin1(QCryptographicHash::hash(QByteArray(raw), QCryptographicHash::Sha256).toHex());
+    bfree(raw);
+    if (viewerKey_ != key) {
+        viewerKey_ = key;
+        auto settings = companionSettings();
+        auto read = [&settings](const QString &name) {
+            if (!settings) return QJsonObject{};
+            const auto data = settings->value(name).toByteArray();
+            if (data.isEmpty()) return QJsonObject{};
+            return QJsonDocument::fromJson(unprotect(QByteArray::fromBase64(data))).object();
+        };
+        viewerOptions_ = {{"video", read(key)["video"].toString()}};
+        twitchLogin_->load(key + "-Twitch", read(key + "-Twitch"));
+        youtubeLogin_->load(key + "-YouTube", read(key + "-YouTube"));
+        videoId_->setText(viewerOptions_["video"].toString());
+    }
+    const auto twitch = twitchLogin_->accessToken();
+    const auto youtube = youtubeLogin_->accessToken();
+    const auto target = multistream_ ? multistream_->youtubeTarget() : MultistreamDock::YouTubeTarget{};
+    auto video = viewerOptions_["video"].toString();
+    if (video.isEmpty()) video = target.videoId;
+    // Match a running output. Otherwise discover the signed-in channel’s active broadcast.
+    const bool useTarget = target.running || youtube.isEmpty();
+    viewer_->configure(twitch, youtube, {}, video,
+                       useTarget ? target.keyDigest : QByteArray{});
+}
+
 CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
 {
     background_ = new QObject;
@@ -493,6 +625,30 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     auto *general = new QWidget(tabs);
     auto *generalLayout = new QVBoxLayout(general);
     tabs->addTab(general, "Connection");
+    auto *features = new QWidget(tabs);
+    tabs->addTab(features, "Features");
+    auto *choices = new QVBoxLayout(features);
+    auto *hint = new QLabel("Restart OBS after changing features. Open enabled docks from the OBS Docks menu.", features);
+    hint->setWordWrap(true);
+    choices->addWidget(hint);
+    auto config = companionSettings();
+    const bool upgrading = config && (config->contains("url") || config->contains("encrypted_credentials"));
+    for (QString name : QStringList{"Chat", "Events", "Multistream", "Allowed files", "Stream automation", "Applications", "Status bar"}) {
+        auto *box = new QCheckBox(name, features);
+        choices->addWidget(box);
+        const auto key = "features/" + name;
+        const bool legacy = name == "Multistream" ? config && config->contains("encrypted_multistream")
+            : upgrading && name != "Chat" && name != "Events";
+        if (config && !config->contains(key)) config->setValue(key, legacy);
+        if (config && config->value(key).toBool()) {
+            features_.insert(name);
+            box->setChecked(true);
+        }
+        connect(box, &QCheckBox::toggled, this, [key](bool checked) {
+            if (auto settings = companionSettings()) settings->setValue(key, checked);
+        });
+    }
+    choices->addStretch();
     auto *updateRow = new QHBoxLayout;
     updateInfo_ = new QLabel(QString("Version %1").arg(QStringLiteral(CREATORA_PLUGIN_VERSION)), this);
     updateInfo_->setWordWrap(true);
@@ -561,6 +717,9 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     filesLayout->addLayout(fileButtons);
     const int automationTab = tabs->addTab(buildAutomationTab(tabs), "Stream automation");
     applications_ = new CompanionApplications(tabs);
+    // Stop the worker before loading saved programs, so disabled profiles
+    // are preserved without scanning or closing any applications.
+    if (!features_.contains("Applications")) applications_->shutdown();
     tabs->addTab(applications_, "Applications");
     auto *statusMetrics = new QWidget(tabs);
     auto *metricsLayout = new QVBoxLayout(statusMetrics);
@@ -580,6 +739,49 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     }
     metricsLayout->addStretch();
     tabs->addTab(statusMetrics, "Status bar");
+    for (int i = 2; i < tabs->count(); ++i)
+        tabs->setTabVisible(i, features_.contains(tabs->tabText(i)));
+    if (features_.contains("Chat") || features_.contains("Events")) {
+        auto *page = new QWidget(tabs);
+        tabs->addTab(page, "Viewer");
+        settings->resize(580, 420);
+        auto *form = new QFormLayout(page);
+        viewerStatus_ = new QLabel("Checking connected accounts…", page);
+        viewerStatus_->setTextFormat(Qt::PlainText);
+        viewerStatus_->setWordWrap(true);
+        form->addRow(viewerStatus_);
+        auto loginRow = [this, page, form](bool twitch) {
+            auto *login = new ViewerLogin(twitch, features_.contains("Chat"), features_.contains("Events"),
+                                          writeProtectedSetting, page);
+            form->addRow(login);
+            connect(login, &ViewerLogin::changed, this, &CreatoraCompanion::refreshViewer);
+            return login;
+        };
+        twitchLogin_ = loginRow(true);
+        youtubeLogin_ = loginRow(false);
+        videoId_ = new QLineEdit(page);
+        videoId_->setPlaceholderText("Optional · defaults to Multistream live video");
+        form->addRow("YouTube live video", videoId_);
+        auto *apply = new QPushButton("Save live link", page);
+        form->addRow(apply);
+        connect(apply, &QPushButton::clicked, this, [this] {
+            if (viewerKey_.isEmpty()) return;
+            const auto video = LiveViewer::youtubeVideoId(videoId_->text());
+            if (!videoId_->text().trimmed().isEmpty() && video.isEmpty()) {
+                QMessageBox::warning(this, "Viewer", "Enter a YouTube live link or 11-character video ID.");
+                return;
+            }
+            const QJsonObject options{{"video", video}};
+            if (!writeProtectedSetting(viewerKey_, options)) {
+                QMessageBox::warning(this, "Viewer", "Could not save encrypted viewer settings.");
+                return;
+            }
+            videoId_->setText(video);
+            viewerOptions_ = options;
+            refreshViewer();
+        });
+        connect(&viewerTimer_, &QTimer::timeout, this, &CreatoraCompanion::refreshViewer);
+    }
     statusMetricsTimer_.setInterval(1000);
     connect(&statusMetricsTimer_, &QTimer::timeout, this, &CreatoraCompanion::updateStatusMetrics);
     connect(applications_, &CompanionApplications::settingsChanged, this, &CreatoraCompanion::saveSettings);
@@ -709,9 +911,9 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     tokenRefresh_.setInterval(8 * 60 * 1000);
     connect(&fileSyncTimer_, &QTimer::timeout, this, &CreatoraCompanion::sendAllowedFileValues);
     fileSyncTimer_.setInterval(1000);
-    fileSyncTimer_.start();
+    if (features_.contains("Allowed files")) fileSyncTimer_.start();
     connect(&bitrateTimer_, &QTimer::timeout, this, &CreatoraCompanion::sampleBitrate);
-    bitrateTimer_.start(1000);
+    if (features_.contains("Stream automation")) bitrateTimer_.start(1000);
     obs_frontend_add_event_callback(&CreatoraCompanion::frontendEvent, this);
     connect(&socket_, &CompanionIo::connected, this, [this] {
         retryAttempt_ = 0;
@@ -761,7 +963,7 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
             streamStartReports_ = payload.value("stream_start_reports").toBool();
             if (obs_frontend_streaming_active()) reportStreamStart();
             grantedPermissions_ = payload.value("permissions").toArray();
-            applications_->setRemoteConnected(grantedPermissions_.contains(QJsonValue(QStringLiteral("application.manage"))));
+            applications_->setRemoteConnected(features_.contains("Applications") && grantedPermissions_.contains(QJsonValue(QStringLiteral("application.manage"))));
             setStatus("Connected");
             if (payload.value("device_info").toBool()) {
                 QStringList plugins;
@@ -798,7 +1000,7 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
                 controlSnapshotTimer_.start(1200);
             }
         } else if (payload.value("type").toString() == "stream.automation" && helloAccepted_) {
-            receiveAutomation(payload);
+            if (features_.contains("Stream automation")) receiveAutomation(payload);
         } else if (payload.value("type").toString() == "stream.relays" && helloAccepted_) {
             automationRelays_ = payload.value("relays").toArray();
             updateAutomationRelays(automationRelay_->currentData().toString());
@@ -826,6 +1028,11 @@ void CreatoraCompanion::shutdown()
 {
     if (shuttingDown_) return;
     shuttingDown_ = true;
+    viewerTimer_.stop();
+    if (twitchLogin_) twitchLogin_->load({}, {});
+    if (youtubeLogin_) youtubeLogin_->load({}, {});
+    delete viewer_;
+    viewer_ = nullptr;
     statusMetricsTimer_.stop();
     controlSnapshotTimer_.stop();
     controlAudioMeters_.clear();
@@ -1407,9 +1614,24 @@ void CreatoraCompanion::applyBitrate(double kbps)
 void CreatoraCompanion::frontendEvent(enum obs_frontend_event event, void *data)
 {
     auto *self = static_cast<CreatoraCompanion *>(data);
+    if (self->viewer_ && event == OBS_FRONTEND_EVENT_PROFILE_CHANGING) {
+        self->viewerTimer_.stop();
+        self->viewer_->configure({}, {}, {}, {});
+        self->viewerKey_.clear();
+        self->viewerOptions_ = {};
+        self->twitchLogin_->load({}, {});
+        self->youtubeLogin_->load({}, {});
+        self->videoId_->clear();
+        if (self->chat_) self->chat_->clear();
+        if (self->events_) self->events_->clear();
+    }
+    if (self->viewer_ && (event == OBS_FRONTEND_EVENT_FINISHED_LOADING || event == OBS_FRONTEND_EVENT_PROFILE_CHANGED)) {
+        self->refreshViewer();
+        self->viewerTimer_.start(15000);
+    }
     if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
         QMetaObject::invokeMethod(self, [self] {
-            self->applications_->startup(static_cast<QWidget *>(obs_frontend_get_main_window()));
+            if (self->features_.contains("Applications")) self->applications_->startup(static_cast<QWidget *>(obs_frontend_get_main_window()));
         }, Qt::QueuedConnection);
         return;
     }
@@ -1657,6 +1879,7 @@ void CreatoraCompanion::sendResult(const QString &id, bool ok, const QString &re
 }
 void CreatoraCompanion::sendApplicationSnapshot()
 {
+    if (!features_.contains("Applications")) return;
     if (shuttingDown_ || !helloAccepted_ || !grantedPermissions_.contains(QJsonValue(QStringLiteral("application.manage"))) ||
         socket_.state() != QAbstractSocket::ConnectedState) return;
     const auto data = QJsonDocument(QJsonObject{{"type", "application.snapshot"}, {"applications", applications_->snapshot()}});
@@ -1679,7 +1902,7 @@ void CreatoraCompanion::processCommand(const QJsonObject &message)
     const QJsonObject args = message.value("args").toObject();
     if (action == "application.start" || action == "application.restart") {
         const auto applicationId = args.value("applicationId").toString();
-        if (expiry <= now || args.size() != 1 || !isUuid(applicationId) ||
+        if (!features_.contains("Applications") || expiry <= now || args.size() != 1 || !isUuid(applicationId) ||
             !grantedPermissions_.contains(QJsonValue(QStringLiteral("application.manage")))) {
             sendResult(id, false, "application_not_allowed");
             return;
@@ -1964,6 +2187,7 @@ void CreatoraCompanion::uploadScreenshot(const QNetworkRequest &request, const Q
 
 QJsonArray CreatoraCompanion::allowedFileInventory() const
 {
+    if (!features_.contains("Allowed files")) return {};
     QJsonArray files;
     for (int index = 0; index < allowedFilesList_->count(); ++index) {
         const auto *item = allowedFilesList_->item(index);
@@ -1992,6 +2216,7 @@ void CreatoraCompanion::endAllowedFileIo()
 
 void CreatoraCompanion::sendAllowedFileValues()
 {
+    if (!features_.contains("Allowed files")) return;
     if (!helloAccepted_ || socket_.state() != QAbstractSocket::ConnectedState || fileReadPending_ ||
         !grantedPermissions_.contains(QJsonValue(QStringLiteral("file.read")))) return;
     QList<QPair<QString, QString>> paths;
@@ -2368,7 +2593,7 @@ void CreatoraCompanion::sendControlSnapshot()
 void CreatoraCompanion::updateStatusMetrics()
 {
     if (shuttingDown_) return;
-    if (statusMetrics_.isEmpty()) {
+    if (!features_.contains("Status bar") || statusMetrics_.isEmpty()) {
         statusMetricsTimer_.stop();
         if (statusMetricsLabel_) statusMetricsLabel_->hide();
         return;

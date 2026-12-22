@@ -12,6 +12,30 @@ Open **Integrationen → OBS-Steuerung** in the Twitch dashboard. Enable source 
 
 Open **Creatora Companion → Settings → Status bar** to choose which metrics appear at the bottom right of the OBS window. OBS RAM usage and missed render frames are enabled by default. You can also show skipped encoding frames, network-dropped stream frames, and average render time. Selections are saved locally. Frame counts use OBS counters and are independent of resets in the Statistics dock.
 
+## Optional features
+
+Open **Creatora Companion → Settings → Features**, select the features you want and restart OBS. New installations start with Connection and Features. Open enabled Chat, Events and Multistream panels from the OBS **Docks** menu.
+
+### Chat and Events
+
+These read-only docks connect directly to Twitch and YouTube. They start when OBS finishes loading, even without Creatora pairing. Losing the Creatora connection leaves both viewers running. Switching OBS profiles clears the feeds and loads the new profile's settings.
+
+Open **Settings → Viewer** and choose **Sign in with Twitch**. Approve access as the broadcaster in your usual browser. Chat requests `user:read:chat`. Events requests `moderator:read:followers`, `channel:read:subscriptions`, `bits:read` and `channel:read:redemptions`. If you enable additional features later, choose **Reconnect Twitch** to grant the additional permissions.
+
+Choose **Sign in with YouTube** to grant `youtube.readonly` for broadcast discovery and live chat. Without sign-in you can paste a public YouTube live link for the browser chat panel. No user-supplied app credentials are required.
+
+The viewer uses the system browser and PKCE. It stores access tokens, refresh tokens, granted permissions and expiration times encrypted with Windows DPAPI for the current OBS profile. It renews sessions automatically. **Sign out** removes that provider’s saved login locally. To revoke the app’s authorization, disconnect it in your provider account settings. The viewer does not read OBS OAuth tokens. The default YouTube flow uses Creatora for authorization and renewal only. Video and chat requests go directly to YouTube. If Creatora is offline, YouTube access lasts until the current access token expires.
+
+#### Release configuration
+
+The bundled Twitch client must be registered as **Public** with the exact redirect URI `http://localhost:17563/twitch`. Never bundle a confidential Twitch secret. For YouTube, enable YouTube Data API v3 and deploy the Companion YouTube routes to creatora.org with the existing Google web OAuth settings and stable encryption key. The browser returns to OBS on 127.0.0.1 port 17564. To use direct Google authorization instead, pass the path to the publisher’s Google **Desktop app** JSON file as `-DCREATORA_GOOGLE_DESKTOP_JSON=...` when configuring CMake. Installed-app credentials are distributed in the binary. Never use a web client or commit the JSON. Without this option the plugin uses the web flow.
+
+### YouTube through Multistream
+
+The viewer checks destinations every 15 seconds. When signed into YouTube it compares a running destination’s key locally with the streams bound to active broadcasts. The viewer sends neither the destination key nor its digest in discovery requests. With no running output it uses the signed-in channel’s active broadcast.
+
+For public chat, enter the broadcast URL under **YouTube live video** in the Multistream destination. An explicit link under **Viewer** overrides the destination link. Update it for each new video.
+
 ## Multistream
 
 Open **Docks → Creatora Multistream** in OBS. Drag the dock by its title bar to make it a separate floating window. Add one destination for each RTMP or RTMPS endpoint and choose whether it starts or stops with the main OBS stream. Each row has an enable checkbox and a Start/Stop button. Disabling a destination prevents future starts. Use Stop to end an output that is already running.

@@ -76,6 +76,10 @@ endif()
 add_library(creatora-obs-companion MODULE
   src/plugin.cpp
   src/companion.cpp
+  src/viewer-login.cpp
+  src/viewer-login.hpp
+  src/live-viewer.cpp
+  src/live-viewer.hpp
   src/companion.hpp
   src/companion-io.cpp
   src/companion-io.hpp
@@ -84,6 +88,29 @@ add_library(creatora-obs-companion MODULE
   src/multistream.cpp
   src/multistream.hpp
 )
+# Packager-provided Google installed-app registration. Never use a web client here.
+set(CREATORA_GOOGLE_DESKTOP_JSON "" CACHE FILEPATH "Google Desktop OAuth client JSON for YouTube sign-in")
+if(CREATORA_GOOGLE_DESKTOP_JSON)
+  file(READ "${CREATORA_GOOGLE_DESKTOP_JSON}" _desktop_json)
+  string(JSON _desktop_id GET "${_desktop_json}" installed client_id)
+  string(JSON _desktop_secret GET "${_desktop_json}" installed client_secret)
+  if(NOT _desktop_id MATCHES "^[A-Za-z0-9_-]+[.]apps[.]googleusercontent[.]com$" OR
+     NOT _desktop_secret MATCHES "^[A-Za-z0-9_-]+$")
+    message(FATAL_ERROR "Expected a Google Desktop OAuth registration")
+  endif()
+  target_compile_definitions(creatora-obs-companion PRIVATE
+    CREATORA_YOUTUBE_DESKTOP_ID="${_desktop_id}"
+    CREATORA_YOUTUBE_DESKTOP_SECRET="${_desktop_secret}")
+endif()
+
+# Use OBS's existing browser panel interface when the SDK includes obs-browser.
+find_path(OBS_BROWSER_PANEL_DIR browser-panel.hpp
+  HINTS "${libobs_DIR}/../../plugins/obs-browser/panel" "${OBS_SDK_ROOT}/plugins/obs-browser/panel")
+if(OBS_BROWSER_PANEL_DIR)
+  target_include_directories(creatora-obs-companion PRIVATE "${OBS_BROWSER_PANEL_DIR}")
+  target_compile_definitions(creatora-obs-companion PRIVATE CREATORA_BROWSER_PANELS)
+endif()
+
 target_compile_definitions(creatora-obs-companion PRIVATE
   CREATORA_PLUGIN_VERSION="${PROJECT_VERSION}"
   CREATORA_RELEASE_CHANNEL="${CREATORA_RELEASE_CHANNEL}"

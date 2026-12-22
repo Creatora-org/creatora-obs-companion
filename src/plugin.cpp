@@ -46,11 +46,14 @@ bool obs_module_load(void)
                      companion.data(), [] {
                          if (companion) companion->shutdown();
                      });
+    companion->registerViewers();
+    if (!companion->multistreamEnabled()) return true;
     multistream = new MultistreamDock;
     if (!obs_frontend_add_dock_by_id("creatora-multistream-dock", "Creatora Multistream", multistream)) {
         delete multistream;
         blog(LOG_WARNING, "[Creatora] Failed to register the Multistream dock");
     } else {
+        companion->attachMultistream(multistream.data());
         QObject::connect(QApplication::instance(), &QCoreApplication::aboutToQuit,
                          multistream.data(), [] { if (multistream) multistream->shutdown(); });
     }

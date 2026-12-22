@@ -1,4 +1,6 @@
 #include "multistream.hpp"
+#include "live-viewer.hpp"
+#include <QCryptographicHash>
 
 #include <obs-frontend-api.h>
 #include <obs.h>
@@ -55,7 +57,7 @@ struct Destination {
     bool auth = false, autoStart = false, autoStop = true;
     bool enabled = true;
     QJsonObject video, audio, output, service;
-    QString videoSource, audioSource;
+    QString videoSource, audioSource, youtubeVideo;
 
     QJsonObject json() const
     {
@@ -63,7 +65,7 @@ struct Destination {
                 {"username", username}, {"password", password}, {"auth", auth},
                 {"autoStart", autoStart}, {"autoStop", autoStop}, {"enabled", enabled},
                 {"video", video}, {"audio", audio}, {"output", output}, {"service", service},
-                {"videoSource", videoSource}, {"audioSource", audioSource}};
+                {"videoSource", videoSource}, {"audioSource", audioSource}, {"youtubeVideo", youtubeVideo}};
     }
 
     static Destination fromJson(const QJsonObject &data)
@@ -73,7 +75,7 @@ struct Destination {
                 data["auth"].toBool(), data["autoStart"].toBool(), data["autoStop"].toBool(true),
                 data["enabled"].toBool(true), data["video"].toObject(), data["audio"].toObject(),
                 data["output"].toObject(), data["service"].toObject(),
-                data["videoSource"].toString(), data["audioSource"].toString()};
+                data["videoSource"].toString(), data["audioSource"].toString(), data["youtubeVideo"].toString()};
     }
 
     QJsonObject serviceSettings() const
@@ -97,6 +99,12 @@ bool validServer(const QString &server)
            url.userInfo().isEmpty() && !url.hasFragment();
 }
 
+bool youtubeServer(const QString &server)
+{
+    const auto host = QUrl(server, QUrl::StrictMode).host().toLower();
+    return validServer(server) && (host == "youtube.com" || host.endsWith(".youtube.com"));
+}
+
 struct DashboardLink {
     QUrl url;
     QString title;
@@ -108,7 +116,7 @@ DashboardLink dashboardLink(const QString &server)
     const auto matches = [&host](const QString &domain) {
         return host == domain || host.endsWith('.' + domain);
     };
-    if (matches("youtube.com"))
+    if (youtubeServer(server))
         return {QUrl("https://www.youtube.com/live_dashboard"), "Open YouTube Live Control Room"};
     if (matches("twitch.tv") || matches("live-video.net"))
         return {QUrl("https://dashboard.twitch.tv/"), "Open Twitch Creator Dashboard"};
@@ -631,6 +639,14 @@ public:
         form->addRow(&enabled_);
         form->addRow("Server URL", &server_);
         form->addRow("Stream key", &key_);
+        youtubeVideo_.setText(config.youtubeVideo);
+        youtubeVideo_.setPlaceholderText("Optional live link or video ID for Chat");
+        form->addRow("YouTube live video", &youtubeVideo_);
+        auto updateYouTube = [this, form] {
+            form->setRowVisible(&youtubeVideo_, youtubeServer(server_.text().trimmed()));
+        };
+        connect(&server_, &QLineEdit::textChanged, this, updateYouTube);
+        updateYouTube();
         form->addRow(&auth_);
         form->addRow("Username", &username_);
         form->addRow("Password", &password_);
@@ -707,6 +723,14 @@ private:
         config.name = name.text().trimmed();
         config.server = QUrl(address, QUrl::StrictMode).toString(QUrl::FullyEncoded);
         config.key = key_.text().trimmed();
+        config.youtubeVideo.clear();
+        if (youtubeServer(config.server) && !youtubeVideo_.text().trimmed().isEmpty()) {
+            config.youtubeVideo = LiveViewer::youtubeVideoId(youtubeVideo_.text());
+            if (config.youtubeVideo.isEmpty() || config.youtubeVideo == config.key) {
+                error = "Enter the public YouTube live link or video ID, or leave it blank.";
+                return std::nullopt;
+            }
+        }
         config.username = auth_.isChecked() ? username_.text() : QString{};
         config.password = auth_.isChecked() ? password_.text() : QString{};
         config.auth = auth_.isChecked();
@@ -718,7 +742,7 @@ private:
     }
 
     Destination original_;
-    QLineEdit server_, key_, username_, password_;
+    QLineEdit server_, key_, username_, password_, youtubeVideo_;
     EncoderEditor video_, audio_;
     QPlainTextEdit output_;
     QCheckBox enabled_{"Enable destination"}, auth_{"Use server authentication"};
@@ -1380,6 +1404,22 @@ struct MultistreamDock::State {
 
 MultistreamDock::MultistreamDock() : state_(std::make_unique<State>(this)) {}
 MultistreamDock::~MultistreamDock() { shutdown(); }
+
+MultistreamDock::YouTubeTarget MultistreamDock::youtubeTarget() const
+{
+    YouTubeTarget target;
+    if (state_->closed) return target;
+    for (const auto &entry : state_->entries) {
+        const auto &config = entry.config;
+        if (!config.enabled || config.key.isEmpty() || !youtubeServer(config.server)) continue;
+        const bool running = entry.running && !entry.running->stopping && entry.running->result.load() == 0;
+        if (!running && !target.keyDigest.isEmpty()) continue;
+        target = {QCryptographicHash::hash(config.key.toUtf8(), QCryptographicHash::Sha256),
+                  config.youtubeVideo, running};
+        if (running) break;
+    }
+    return target;
+}
 
 void MultistreamDock::shutdown()
 {
