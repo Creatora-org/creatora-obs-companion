@@ -44,6 +44,30 @@ The viewer checks destinations every 15 seconds. When signed into YouTube it com
 
 For public chat, enter the broadcast URL under **YouTube live video** in the Multistream destination. An explicit link under **Viewer** overrides the destination link. Update it for each new video.
 
+## Source Recording
+
+Enable **Settings → Features → Source Recording**, restart OBS and open **Docks → Creatora Source Recording**. The module works locally without pairing. The default profile records Program and OBS audio track 1 to the Videos folder. Open **Settings** to choose an existing folder. Enter a new profile name to save a copy.
+
+- Add up to ten video tracks from Program, scenes and individual video sources. Drag to reorder. Each track uses its own encoder. Choose an installed AV1, HEVC or H.264 encoder, bitrate target, output height and frame rate divisor. Hardware capacity can be lower than the OBS limit. Test the profile alongside your stream before a production recording.
+- Under **Video tracks**, check each source or scene that should record black frames while hidden on Program. Unchecked tracks keep recording. New tracks start unchecked. Existing tracks inherit the old profile setting until you save individual choices. Program and audio continue normally. Checked tracks use variable bitrate when supported. Preview alone does not count as visible. Sources covered by another layer or made transparent by a filter can still count as visible.
+- Under **Audio tracks**, choose up to six AAC tracks in any combination. **OBS mix** uses the assignments under **OBS → Advanced Audio Properties**. **Source** records a single audio input from the current scene collection, even when it is excluded from all OBS mixes. Choose **Off** to skip a slot. Leave a name blank to use the input label.
+- Individual tracks follow the source's filters, mute and volume. They stay connected across scene changes and record silence when the source supplies no audio. Selecting a source can keep it running while its scene is hidden. Companion leaves the OBS mix assignments unchanged.
+- Start manually or follow streaming. Add named chapters from the dock or automatically on program scene changes. Assign **Creatora: Toggle source recording** and **Creatora: Add recording chapter** under OBS hotkeys. Pause is available when every frame rate divisor is 1. OBS can miss the resume timestamp on divided tracks.
+- Hybrid MP4 writes one file directly. MKV uses OBS's bundled FFmpeg libraries to copy the recorded MP4 tracks and chapters into MKV after stopping, without re-encoding. Allow space for both files and keep OBS open until conversion finishes. The temporary MP4 is removed after successful conversion and retained on failure.
+
+Stop before switching scene collections or closing OBS. Chapters depend on successful MP4 finalization. OBS may include a final marker named Dummy. If a source is missing, reselect it in the track editor.
+
+If your editor only imports the first video track, click **Split video files** in the dock and select a finished Companion MP4 or MKV. Splitting uses OBS's FFmpeg libraries automatically. The splitter copies each video and audio track without re-encoding into a new folder beside the original. Files use embedded track names, such as `OBS Program (VideoTrack 1).mp4` and `Microphone (AudioTrack 2).m4a`. Unnamed tracks keep numbered filenames. The original keeps its chapters. Import the files into your editor and line them up at the start of the timeline.
+
+### Recording smoke test (Windows)
+
+Build the optional `recording-smoke` target with the same SDK as the plugin. Run from the OBS 33 runtime's `bin/64bit` directory with that directory and Qt on PATH. Pass an absolute output folder and an encoder ID, for example `recording-smoke.exe D:\Recordings obs_x264`. For NVENC, place the matching OBS `obs-nvenc-test.exe` beside the test executable. Add `--pause` to test pause and resume at full frame rate. Verify the resulting file with `ffprobe -show_streams -show_chapters`. Expect three videos (Program, scene, red source), four silent AAC mixes, two isolated tones (440 and 880 Hz) and a Test marker chapter. The lower tone mutes at the marker. Use `--sources-only` to omit the four mixes.
+
+Compare `--switch-scenes` with `--save-storage` to test a nested camera across scene changes and visibility toggles. With the legacy storage setting enabled, the camera should be black during the opening break, the hidden interval and the closing break. With `--mixed-storage`, the scene track should go black during breaks while the camera track stays red throughout. To test extraction, run `recording-smoke.exe --split <recording>`.
+
+With FilmCraft installed, run `recording-smoke.exe --project <recording>` and check `filmcraft-cli --project <project.fcproj> inspect sequence`. Each video and audio row should have one clip with start and source-in at zero.
+Use `--resolve` or `--capcut` for the individual exports, or `--all-projects` for all three. Check the track names, clip lengths and linked media against the split files.
+
 ## Multistream
 
 Open **Docks → Creatora Multistream** in OBS. Drag the dock by its title bar to make it a separate floating window. Add one destination for each RTMP or RTMPS endpoint and choose whether it starts or stops with the main OBS stream. Each row has an enable checkbox and a Start/Stop button. Disabling a destination prevents future starts. Use Stop to end an output that is already running.

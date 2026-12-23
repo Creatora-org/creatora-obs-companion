@@ -60,6 +60,7 @@ if(NOT libobs_FOUND)
     "Do not use C:/path/to/obs-and-qt-sdk (that was only a placeholder).")
 endif()
 find_package(obs-frontend-api CONFIG REQUIRED)
+find_package(FFmpeg REQUIRED COMPONENTS avcodec avutil avformat)
 find_package(Qt6 REQUIRED COMPONENTS Core Widgets Network WebSockets)
 
 # Fail explicitly when a different major OBS SDK is supplied.
@@ -92,6 +93,16 @@ add_library(creatora-obs-companion MODULE
   src/companion-applications.hpp
   src/multistream.cpp
   src/multistream.hpp
+  src/source-recording.cpp
+  src/source-recording.hpp
+  src/recording-session.cpp
+  src/recording-session.hpp
+  src/recording-splitter.cpp
+  src/recording-splitter.hpp
+  src/filmcraft-project.cpp
+  src/filmcraft-project.hpp
+  src/recording-timeline.cpp
+  src/recording-timeline.hpp
 )
 # Packager-provided Google installed-app registration. Never use a web client here.
 set(CREATORA_GOOGLE_DESKTOP_JSON "" CACHE FILEPATH "Google Desktop OAuth client JSON for YouTube sign-in")
@@ -123,6 +134,7 @@ target_compile_definitions(creatora-obs-companion PRIVATE
 )
 target_link_libraries(creatora-obs-companion PRIVATE
   OBS::libobs OBS::obs-frontend-api
+  FFmpeg::avformat FFmpeg::avcodec FFmpeg::avutil
   Qt6::Core Qt6::Widgets Qt6::Network Qt6::WebSockets
 )
 if(WIN32)
@@ -135,3 +147,10 @@ set_target_properties(creatora-obs-companion PROPERTIES
 install(TARGETS creatora-obs-companion
   LIBRARY DESTINATION "obs-plugins/64bit"
   RUNTIME DESTINATION "obs-plugins/64bit")
+
+if(WIN32)
+  add_executable(recording-smoke EXCLUDE_FROM_ALL tests/recording-smoke.cpp src/recording-session.cpp
+    src/recording-splitter.cpp src/filmcraft-project.cpp src/recording-timeline.cpp)
+  target_include_directories(recording-smoke PRIVATE src)
+  target_link_libraries(recording-smoke PRIVATE OBS::libobs Qt6::Core FFmpeg::avformat FFmpeg::avcodec FFmpeg::avutil)
+endif()

@@ -19,7 +19,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QTabBar>
 #include <QFormLayout>
 #include <QFile>
@@ -633,27 +633,47 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     layout->addWidget(status_);
     auto *settings = new QDialog(this, Qt::Window);
     settings->setWindowTitle("Creatora Companion settings");
-    settings->resize(520, 325);
-    auto *settingsLayout = new QVBoxLayout(settings);
-    auto *tabs = new QTabWidget(settings);
-    settingsLayout->addWidget(tabs);
-    auto *general = new QWidget(tabs);
+    settings->resize(780, 520);
+    auto *settingsLayout = new QHBoxLayout(settings);
+    auto *sidebar = new QListWidget(settings);
+    sidebar->setAccessibleName("Settings navigation");
+    sidebar->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sidebar->setSpacing(2);
+    settingsLayout->addWidget(sidebar);
+    auto *content = new QVBoxLayout;
+    settingsLayout->addLayout(content, 1);
+    auto *heading = new QLabel(settings);
+    auto headingFont = heading->font();
+    headingFont.setBold(true);
+    heading->setFont(headingFont);
+    heading->setMargin(8);
+    content->addWidget(heading);
+    auto *pages = new QStackedWidget(settings);
+    content->addWidget(pages, 1);
+    auto addPage = [sidebar, pages](QWidget *page, const QString &name) {
+        auto *item = new QListWidgetItem(name, sidebar);
+        const auto metrics = sidebar->fontMetrics();
+        item->setSizeHint(QSize(metrics.horizontalAdvance(name) + 32, metrics.height() + 18));
+        return pages->addWidget(page);
+    };
+    auto *general = new QWidget(pages);
     auto *generalLayout = new QVBoxLayout(general);
-    tabs->addTab(general, "Connection");
-    auto *features = new QWidget(tabs);
-    tabs->addTab(features, "Features");
+    addPage(general, "Connection");
+    auto *features = new QWidget(pages);
+    addPage(features, "Features");
     auto *choices = new QVBoxLayout(features);
     auto *hint = new QLabel("Restart OBS after changing features. Open enabled docks from the OBS Docks menu.", features);
     hint->setWordWrap(true);
     choices->addWidget(hint);
     auto config = companionSettings();
     const bool upgrading = config && (config->contains("url") || config->contains("encrypted_credentials"));
-    for (QString name : QStringList{"Chat", "Events", "Multistream", "Allowed files", "Stream automation", "Applications", "Status bar"}) {
-        auto *box = new QCheckBox(name, features);
+    for (QString name : QStringList{"Chat", "Events", "Multistream", "Source Recording", "Allowed files", "Stream automation", "Applications", "Status bar"}) {
+        const bool dock = name == "Chat" || name == "Events" || name == "Multistream" || name == "Source Recording";
+        auto *box = new QCheckBox(dock ? name + " (as separate dock)" : name, features);
         choices->addWidget(box);
         const auto key = "features/" + name;
         const bool legacy = name == "Multistream" ? config && config->contains("encrypted_multistream")
-            : upgrading && name != "Chat" && name != "Events";
+            : upgrading && name != "Chat" && name != "Events" && name != "Source Recording";
         if (config && !config->contains(key)) config->setValue(key, legacy);
         if (config && config->value(key).toBool()) {
             features_.insert(name);
@@ -715,9 +735,9 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     autoConnect_->setChecked(false);
     generalLayout->addWidget(autoConnect_);
     generalLayout->addStretch();
-    auto *files = new QWidget(tabs);
+    auto *files = new QWidget(pages);
     auto *filesLayout = new QVBoxLayout(files);
-    tabs->addTab(files, "Allowed files");
+    addPage(files, "Allowed files");
     filesLayout->addWidget(new QLabel("Paths stay on this computer", files));
     allowedFilesList_ = new QListWidget(this);
     allowedFilesList_->setWordWrap(false);
@@ -730,13 +750,13 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     fileButtons->addWidget(renameFileButton);
     fileButtons->addWidget(removeFileButton);
     filesLayout->addLayout(fileButtons);
-    const int automationTab = tabs->addTab(buildAutomationTab(tabs), "Stream automation");
-    applications_ = new CompanionApplications(tabs);
+    const int automationPage = addPage(buildAutomationTab(pages), "Stream automation");
+    applications_ = new CompanionApplications(pages);
     // Stop the worker before loading saved programs, so disabled profiles
     // are preserved without scanning or closing any applications.
     if (!features_.contains("Applications")) applications_->shutdown();
-    tabs->addTab(applications_, "Applications");
-    auto *statusMetrics = new QWidget(tabs);
+    addPage(applications_, "Applications");
+    auto *statusMetrics = new QWidget(pages);
     auto *metricsLayout = new QVBoxLayout(statusMetrics);
     for (const auto &option : statusMetricsOptions) {
         auto *checkbox = new QCheckBox(QString::fromUtf8(option.label), statusMetrics);
@@ -753,13 +773,12 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
         });
     }
     metricsLayout->addStretch();
-    tabs->addTab(statusMetrics, "Status bar");
-    for (int i = 2; i < tabs->count(); ++i)
-        tabs->setTabVisible(i, features_.contains(tabs->tabText(i)));
+    addPage(statusMetrics, "Status bar");
+    for (int i = 2; i < sidebar->count(); ++i)
+        sidebar->item(i)->setHidden(!features_.contains(sidebar->item(i)->text()));
     if (features_.contains("Chat") || features_.contains("Events")) {
-        auto *page = new QWidget(tabs);
-        tabs->addTab(page, "Viewer");
-        settings->resize(580, 420);
+        auto *page = new QWidget(pages);
+        addPage(page, "Viewer");
         auto *form = new QFormLayout(page);
         viewerStatus_ = new QLabel("Checking connected accounts…", page);
         viewerStatus_->setTextFormat(Qt::PlainText);
@@ -801,11 +820,15 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     connect(&statusMetricsTimer_, &QTimer::timeout, this, &CreatoraCompanion::updateStatusMetrics);
     connect(applications_, &CompanionApplications::settingsChanged, this, &CreatoraCompanion::saveSettings);
     connect(applications_, &CompanionApplications::snapshotChanged, this, &CreatoraCompanion::sendApplicationSnapshot);
-    connect(tabs, &QTabWidget::currentChanged, this, [this, automationTab](int index) {
-        if (index == automationTab) requestAutomationRelays();
+    sidebar->setFixedWidth(qMax(160, sidebar->sizeHintForColumn(0) + 24));
+    connect(sidebar, &QListWidget::currentTextChanged, heading, &QLabel::setText);
+    connect(sidebar, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
+    sidebar->setCurrentRow(0);
+    connect(pages, &QStackedWidget::currentChanged, this, [this, automationPage](int index) {
+        if (index == automationPage) requestAutomationRelays();
     });
-    connect(settingsButton, &QPushButton::clicked, this, [this, tabs, automationTab] {
-        if (tabs->currentIndex() == automationTab) requestAutomationRelays();
+    connect(settingsButton, &QPushButton::clicked, this, [this, pages, automationPage] {
+        if (pages->currentIndex() == automationPage) requestAutomationRelays();
     });
     layout->addStretch();
     setStatus("Loading companion settings…");

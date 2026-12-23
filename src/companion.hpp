@@ -15,7 +15,6 @@
 #include "bitrate-switcher.hpp"
 #include "companion-io.hpp"
 
-class QTabWidget;
 class EventDock;
 class ChatDock;
 class QLineEdit;
@@ -40,6 +39,7 @@ public:
     ~CreatoraCompanion() override;
     void shutdown();
     bool multistreamEnabled() const { return features_.contains("Multistream"); }
+    bool sourceRecordingEnabled() const { return features_.contains("Source Recording"); }
     void registerViewers();
     void attachMultistream(MultistreamDock *dock);
 private:

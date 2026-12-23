@@ -1,5 +1,6 @@
 #include "companion.hpp"
 #include "multistream.hpp"
+#include "source-recording.hpp"
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <QApplication>
@@ -47,6 +48,16 @@ bool obs_module_load(void)
                          if (companion) companion->shutdown();
                      });
     companion->registerViewers();
+    if (companion->sourceRecordingEnabled()) {
+        auto *dock = new SourceRecordingDock;
+        if (!obs_frontend_add_dock_by_id("creatora-source-recording", "Creatora Source Recording", dock)) {
+            delete dock;
+            blog(LOG_WARNING, "[Creatora] Failed to register the Source Recording dock");
+        } else {
+            QObject::connect(QApplication::instance(), &QCoreApplication::aboutToQuit,
+                             dock, &SourceRecordingDock::shutdown);
+        }
+    }
     if (!companion->multistreamEnabled()) return true;
     multistream = new MultistreamDock;
     if (!obs_frontend_add_dock_by_id("creatora-multistream-dock", "Creatora Multistream", multistream)) {
