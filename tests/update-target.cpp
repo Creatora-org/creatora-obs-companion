@@ -44,5 +44,20 @@ int main()
     if (selectPackage(assets, "v26.12.15", "33.1.0-beta2", "6.11.1") != "33.0" ||
         selectPackage(assets, "v26.12.15", "33.0.1", "6.11.1") != "33.0" ||
         !selectPackage(assets, "v26.12.15", "33.1.0-beta1", "6.8.3").isEmpty()) return 8;
-    puts("OBS/Qt compatibility and package selection passed");
+    QJsonObject manifest{{"tag_name", "v26.12.15"}, {"draft", false}, {"prerelease", false}, {"assets", assets}};
+    if (!validManifest(manifest) || validManifest({})) return 9;
+    manifest["prerelease"] = true;
+    if (validManifest(manifest)) return 10;
+    manifest["prerelease"] = false;
+    manifest["tag_name"] = "v26.12.16";
+    if (validManifest(manifest)) return 11;
+    if (retryTime(403, "0", "1200", {}, {}, 1000) != 1200 ||
+        retryTime(403, "45", "1500", "90", {}, 1000) != 1090 ||
+        retryTime(403, "45", "1500", {}, "Forbidden", 1000) != 0 ||
+        retryTime(403, {}, {}, {}, "Secondary rate limit", 1000) != 1060 ||
+        retryTime(429, {}, {}, {}, {}, 1000) != 1060) return 12;
+    FeedCache feeds[2];
+    feeds[0].age.start();
+    if (!feeds[0].fresh() || feeds[1].fresh()) return 13;
+    puts("OBS/Qt compatibility, packages, update manifest, cache and retry checks passed");
 }

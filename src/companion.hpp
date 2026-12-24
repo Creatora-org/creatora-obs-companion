@@ -14,6 +14,7 @@
 #include <obs-frontend-api.h>
 #include "bitrate-switcher.hpp"
 #include "companion-io.hpp"
+#include "update-target.hpp"
 
 class EventDock;
 class ChatDock;
@@ -149,6 +150,11 @@ private:
     void persistAutomation();
     static void frontendEvent(enum obs_frontend_event event, void *data);
     void checkForUpdates();
+    void fetchUpdateFeed(bool testChannel, bool manifest, quint64 requestId,
+                         std::function<void(const CompanionResponse &)> done);
+    CompanionUpdate::FeedCache updateFeeds_[2];
+    qint64 apiRetryAt_ = 0;
+    bool showApiCooldown();
     QLabel *runtimeInfo_ = nullptr;
     void showUpdateTarget(const QString &target);
     void downloadUpdate();

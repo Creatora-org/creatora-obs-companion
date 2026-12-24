@@ -104,6 +104,11 @@ quint64 CompanionIo::request(const QNetworkRequest &request, const QByteArray &b
             replies_.remove(id);
             CompanionResponse response;
             response.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (response.status == 403 || response.status == 429) {
+                response.rateRemaining = reply->rawHeader("X-RateLimit-Remaining");
+                response.rateReset = reply->rawHeader("X-RateLimit-Reset");
+                response.retryAfter = reply->rawHeader("Retry-After");
+            }
             response.error = reply->errorString().left(240);
             response.networkError = reply->error();
             response.timedOut = reply->property("creatora_timeout").toBool();

@@ -45,8 +45,11 @@ def mac_bundle(stage, binary, version, arch):
     return bundle
 
 
-def package(platform, build, version, output, arch="x86_64"):
-    if arch not in ("arm64", "x86_64") or (platform == "linux" and arch != "x86_64"):
+def package(platform, build, version, output, arch=None):
+    expected = {"macos": "arm64", "linux": "x86_64"}[platform]
+    if arch is None:
+        arch = expected
+    if arch != expected:
         raise ValueError(f"Unsupported package: {platform} {arch}")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Invalid build version")
@@ -83,6 +86,6 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("version")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--arch", choices=("x86_64", "arm64"), default="x86_64")
+    parser.add_argument("--arch", choices=("x86_64", "arm64"))
     args = parser.parse_args()
     package(args.platform, args.build, args.version, args.output, args.arch)

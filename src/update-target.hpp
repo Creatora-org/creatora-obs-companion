@@ -5,8 +5,27 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
+#include <QJsonDocument>
+#include <QElapsedTimer>
 
 namespace CompanionUpdate {
+struct FeedCache {
+    QJsonDocument data;
+    QElapsedTimer age;
+    bool fresh() const { return age.isValid() && age.elapsed() < 15 * 60 * 1000; }
+};
+
+inline qint64 retryTime(int status, const QByteArray &remaining, const QByteArray &reset,
+                        const QByteArray &after, const QString &message, qint64 now)
+{
+    if (status != 429 && status != 403) return 0;
+    const bool exhausted = remaining == "0";
+    if (status == 403 && !exhausted && after.isEmpty() &&
+        !message.contains("rate limit", Qt::CaseInsensitive)) return 0;
+    const auto until = qMax(exhausted ? reset.toLongLong() : 0LL, now + after.toUInt());
+    return until > now ? until : now + 60;
+}
+
 inline QString target(const QString &obs, const QString &qt)
 {
     static const QRegularExpression version(R"(^([0-9]+\.[0-9]+)\.[0-9]+(?:-(?:beta|rc)[1-9][0-9]*)?$)");
@@ -22,6 +41,25 @@ inline QString target(const QString &obs, const QString &qt)
 inline QString packageName(const QString &tag, const QString &obsTarget)
 {
     return "creatora-obs-companion-v" + tag.mid(1) + "-obs" + obsTarget + "-win64.zip";
+}
+
+inline bool validManifest(const QJsonObject &release)
+{
+    static const QRegularExpression stable("^v[0-9]{2}[.](?:0[1-9]|1[0-2])[.][1-9][0-9]{0,8}$");
+    const auto tag = release["tag_name"].toString();
+    if (!stable.match(tag).hasMatch() || release["draft"].toBool(true) ||
+        release["prerelease"].toBool(true)) return false;
+    const auto assets = release["assets"].toArray();
+    if (assets.isEmpty()) return false;
+    bool hasZip = false;
+    for (const auto &item : assets) {
+        const auto asset = item.toObject();
+        const auto name = asset["name"].toString();
+        if (!name.startsWith("creatora-obs-companion-" + tag + "-obs") ||
+            asset["state"] != "uploaded" || asset["size"].toInteger() <= 0) return false;
+        if (name.endsWith("-win64.zip")) hasZip = true;
+    }
+    return hasZip;
 }
 
 inline bool signedPackage(const QJsonArray &assets, const QString &tag, const QString &obsTarget)

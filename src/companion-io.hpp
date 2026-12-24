@@ -16,6 +16,7 @@ struct CompanionResponse {
     QJsonDocument json;
     QString error;
     int status = 0;
+    QByteArray rateRemaining, rateReset, retryAfter;
     QNetworkReply::NetworkError networkError = QNetworkReply::NoError;
     bool timedOut = false;
     bool tooLarge = false;

@@ -2952,6 +2952,56 @@ void CreatoraCompanion::showUpdateTarget(const QString &target)
     runtimeInfo_->setText(QString("OBS %1 · Qt %2 · %3").arg(obs, QString::fromLatin1(qVersion()), label));
 }
 
+bool CreatoraCompanion::showApiCooldown()
+{
+    if (apiRetryAt_ <= QDateTime::currentSecsSinceEpoch()) return false;
+    const auto retry = QDateTime::fromSecsSinceEpoch(apiRetryAt_).toLocalTime().toString("HH:mm:ss");
+    updateInfo_->setText(QString("Version %1 — GitHub rate limit reached. Try again after %2 (local time).")
+                             .arg(QStringLiteral(CREATORA_PLUGIN_VERSION), retry));
+    return true;
+}
+
+void CreatoraCompanion::fetchUpdateFeed(bool testChannel, bool manifest, quint64 requestId,
+                                        std::function<void(const CompanionResponse &)> done)
+{
+    const auto &cache = updateFeeds_[testChannel];
+    if (cache.fresh()) {
+        CompanionResponse cached;
+        cached.status = 200;
+        cached.json = cache.data;
+        done(cached);
+        return;
+    }
+
+    if (!manifest && showApiCooldown()) return;
+    const QString repository = QStringLiteral(CREATORA_RELEASE_REPOSITORY);
+    const QString endpoint = testChannel ? "/releases?per_page=30" : "/releases/latest";
+    const QUrl url(manifest ? "https://github.com/" + repository + "/releases/latest/download/latest.json"
+                            : "https://api.github.com/repos/" + repository + endpoint);
+    QNetworkRequest request(url);
+    if (!manifest) {
+        request.setRawHeader("Accept", "application/vnd.github+json");
+        request.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
+    }
+    request.setRawHeader("User-Agent", "Creatora-OBS-Companion/" CREATORA_PLUGIN_VERSION);
+    socket_.request(request, {}, 10000, manifest ? 65536 : 4 * 1024 * 1024,
+                    [this, testChannel, manifest, requestId, done](const CompanionResponse &reply) {
+        if (shuttingDown_ || requestId != updateCheck_) return;
+        const bool ok = reply.status == 200 && reply.networkError == QNetworkReply::NoError && !reply.tooLarge;
+        if (manifest && (!ok || !CompanionUpdate::validManifest(reply.json.object()))) {
+            fetchUpdateFeed(testChannel, false, requestId, done);
+            return;
+        }
+        if (!manifest && !ok) {
+            apiRetryAt_ = CompanionUpdate::retryTime(reply.status, reply.rateRemaining, reply.rateReset,
+                                                     reply.retryAfter, reply.json.object()["message"].toString(),
+                                                     QDateTime::currentSecsSinceEpoch());
+            if (showApiCooldown()) return;
+        }
+        done(reply);
+    });
+}
+
 void CreatoraCompanion::checkForUpdates()
 {
     if (shuttingDown_ || downloadProcess_ || updateReady_) return;
@@ -2967,16 +3017,10 @@ void CreatoraCompanion::checkForUpdates()
     }
 
     const bool testChannel = testUpdates_->isChecked();
-    const QString endpoint = testChannel ? "/releases?per_page=30" : "/releases/latest";
-    const QUrl url("https://api.github.com/repos/" + repository + endpoint);
-    QNetworkRequest request(url);
-    request.setRawHeader("Accept", "application/vnd.github+json");
-    request.setRawHeader("User-Agent", "Creatora-OBS-Companion/" CREATORA_PLUGIN_VERSION);
-    request.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
     updateInfo_->setText(QString("Version %1 — checking %2 releases…")
                              .arg(QStringLiteral(CREATORA_PLUGIN_VERSION),
                                   testChannel ? "test and stable" : "stable"));
-    socket_.request(request, {}, 10000, 4 * 1024 * 1024, [this, repository, testChannel, requestId](const CompanionResponse &reply) {
+    fetchUpdateFeed(testChannel, !testChannel, requestId, [this, repository, testChannel, requestId](const CompanionResponse &reply) {
         if (shuttingDown_ || requestId != updateCheck_) return;
         const int httpStatus = reply.status;
         const auto networkError = reply.networkError;
@@ -3055,6 +3099,11 @@ void CreatoraCompanion::checkForUpdates()
             updateInfo_->setText(QString("Version %1 — no compatible release found")
                                      .arg(QStringLiteral(CREATORA_PLUGIN_VERSION)));
         } else {
+            auto &feed = updateFeeds_[testChannel];
+            if (!feed.fresh()) {
+                feed.data = document;
+                feed.age.start();
+            }
             showUpdateTarget(bestTarget);
             const int comparison = QVersionNumber::compare(best, current);
             const bool stablePromotion = QStringLiteral(CREATORA_RELEASE_CHANNEL) == "test" && bestIsStable && comparison == 0;

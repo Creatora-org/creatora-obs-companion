@@ -34,15 +34,15 @@ git push origin v26.12.1
 
 GitHub Releases uses `--prerelease` for test tags so test builds do not replace the latest stable release shown to normal users. A tag name must be unique; move to a higher test version (e.g. `t26.12.2`) for another test instead of overwriting published tags.
 
-**Important:** The plugin's update check uses GitHub's latest stable Release endpoint; test prereleases will not be advertised to ordinary users. Test releases still need manual installation and testing inside the target OBS runtime.
+**Important:** Stable builds only show prereleases when users opt into experimental updates. Test each release inside the target OBS runtime.
 
 ## Experimental platforms
 
-The experimental jobs target OBS 33 on Apple Silicon (arm64, including M4), Intel macOS and Linux x86_64. Each creates a versioned `.tar.gz` and `.sha256`. Ordinary CI keeps these files in Actions. Stable tag builds also upload them to GitHub Releases. Test tags remain Windows-only.
+The experimental jobs target OBS 33 on Apple Silicon (arm64, including M4) and Linux x86_64. Each creates a versioned `.tar.gz` and `.sha256`. Ordinary CI keeps these files in Actions. Stable tag builds also upload them to GitHub Releases. Test tags remain Windows-only.
 
 ### Sharing the CreatoraWave Mac
 
-Stable tag pushes check for an online, idle runner with the `self-hosted`, `macOS` and `ARM64` labels. The lookup runs on GitHub-hosted Ubuntu. Without access, an idle match or a token, the ARM64 build uses GitHub-hosted `macos-26`. Branch builds and manual runs always use hosted Macs. Intel builds use `macos-26-intel`.
+Stable tag pushes check for an online, idle runner with the `self-hosted`, `macOS` and `ARM64` labels. The lookup runs on GitHub-hosted Ubuntu. Without access, an idle match or a token, the ARM64 build uses GitHub-hosted `macos-26`. Branch builds and manual runs always use hosted Macs.
 
 1. Check Companion's **Settings → Actions → Runners**. For an organization runner, grant only the intended repositories access through its runner group. A runner registered solely to CreatoraWave needs an organization registration or a separate runner installation for Companion.
 2. Provide `MACOS_RUNNER_TOKEN` to Companion as an Actions secret with read-only **Administration** access for this repository. A CreatoraWave repository secret is scoped to that repository.
@@ -66,7 +66,7 @@ compatibility variants based only on CMake compile success.
 ## In-app update channels
 
 - Test builds from `tYY.MM.V` tags compile with `CREATORA_RELEASE_CHANNEL=test`. The companion checks the GitHub Releases list and considers both official `tYY.MM.V` prereleases and `vYY.MM.V` stable releases. It selects the highest calendar version and prefers a stable release when both channels have the same version. A test build can therefore upgrade to the stable release of its own version.
-- Stable builds from `vYY.MM.V` tags default to `/releases/latest`. Users can opt into test releases in Settings → Updates and switch back without a downgrade.
+- Stable builds from `vYY.MM.V` tags first fetch `/releases/latest/download/latest.json` from the Companion repository. CI includes Windows package names, sizes and signature availability in that asset. Missing or invalid manifests fall back to the GitHub Releases API. Successful checks are cached separately per channel for 15 minutes within OBS. API rate limits pause API requests until the displayed local retry time. Users can opt into test releases in Settings → Updates and switch back without a downgrade.
 - Non-tag/manual builds default to stable update checks. Local builds can opt in using `./scripts/build-obs33.ps1 -ReleaseChannel test` (with the usual OBS SDK arguments).
 - No update is shown when the selected release is older than the running build or is the same test version. Both channels preserve manual installation.
 

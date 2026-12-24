@@ -227,6 +227,18 @@ jobs:
             printf '%s\n%s\n%s' "$GITHUB_REF_NAME" "${file##*/}" "$digest" |
               openssl dgst -sha256 -sign <(printf '%s\n' "$SIGNING_KEY") -out "$file.sig"
           done
+      - name: Create stable update manifest
+        if: startsWith(github.ref_name, 'v')
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+          dist = Path("dist")
+          assets = [{"name": p.name, "size": p.stat().st_size, "state": "uploaded"}
+                    for p in sorted(dist.glob("*.zip*")) if p.is_file()]
+          manifest = {"tag_name": os.environ["GITHUB_REF_NAME"], "draft": False,
+                      "prerelease": False, "assets": assets}
+          (dist / "latest.json").write_text(json.dumps(manifest), encoding="utf-8")
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -256,7 +268,7 @@ jobs:
           tag="companion-$GITHUB_REF_NAME"
           notes="Windows x64 packages for supported OBS versions."
           if [[ "$GITHUB_REF_NAME" == v* ]]; then
-            notes+=" Experimental OBS 33 packages for Apple Silicon, Intel macOS and Linux x86_64 are attached as builds succeed."
+            notes+=" Experimental OBS 33 packages for Apple Silicon and Linux x86_64 are attached as builds succeed."
           fi
           flags=(--title "Creatora OBS Companion $GITHUB_REF_NAME" --notes "$notes")
           if [[ "$GITHUB_REF_NAME" == t* ]]; then flags+=(--prerelease); fi
@@ -311,7 +323,7 @@ jobs:
             fi
           }
           published=0
-          for platform in macos-arm64 macos-x86_64 linux-x86_64; do
+          for platform in macos-arm64 linux-x86_64; do
             package="creatora-obs-companion-$GITHUB_REF_NAME-obs33.0-$platform-experimental.tar.gz"
             if [[ ! -s "$package" || ! -s "$package.sha256" ]]; then
               echo "::warning::No complete $platform package was built"
@@ -361,16 +373,8 @@ jobs:
 
   macos:
     needs: select-macos-runner
-    name: macOS ${{ matrix.arch }} / OBS 33 (experimental)
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: macos-26-intel
-          - arch: arm64
-            runner: ${{ fromJSON(needs.select-macos-runner.outputs.runner) }}
-    runs-on: ${{ matrix.runner }}
+    name: macOS arm64 / OBS 33 (experimental)
+    runs-on: ${{ fromJSON(needs.select-macos-runner.outputs.runner) }}
     timeout-minutes: 120
     continue-on-error: true
     steps:
@@ -398,14 +402,14 @@ jobs:
           cache: true
       - name: Verify macOS SDK
         run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(uname -m)" = "arm64"
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
           test "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -ge 26
       - name: Configure OBS development libraries
         working-directory: obs-studio
         run: |
-          cmake --preset macos -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DENABLE_BROWSER=OFF -DENABLE_VLC=OFF -DENABLE_AJA=OFF -DENABLE_SCRIPTING=OFF -DENABLE_VIRTUALCAM=OFF "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6"
+          cmake --preset macos -DCMAKE_OSX_ARCHITECTURES=arm64 -DENABLE_BROWSER=OFF -DENABLE_VLC=OFF -DENABLE_AJA=OFF -DENABLE_SCRIPTING=OFF -DENABLE_VIRTUALCAM=OFF "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6"
       - name: Build OBS development libraries
         working-directory: obs-studio
         run: cmake --build build_macos --target obs-frontend-api --config Release --parallel 4
@@ -420,7 +424,7 @@ jobs:
       - name: Configure companion
         run: |
           cmake -S companion -B companion/build-macos -G Xcode \
-            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
             '-DCMAKE_INSTALL_RPATH=@loader_path/../Frameworks;@executable_path/../Frameworks' \
             -Dlibobs_DIR="$GITHUB_WORKSPACE/obs-studio/build_macos/libobs" \
@@ -432,11 +436,11 @@ jobs:
       - name: Build companion
         run: cmake --build companion/build-macos --config Release --parallel 4
       - name: Package experimental macOS plugin
-        run: python3 companion/scripts/package-experimental.py macos companion/build-macos "$CREATORA_BUILD_VERSION" companion/dist --arch ${{ matrix.arch }}
+        run: python3 companion/scripts/package-experimental.py macos companion/build-macos "$CREATORA_BUILD_VERSION" companion/dist --arch arm64
       - name: Upload experimental artifact
         uses: actions/upload-artifact@v6
         with:
-          name: creatora-obs-companion-macos-${{ matrix.arch }}-experimental
+          name: creatora-obs-companion-macos-arm64-experimental
           path: companion/dist/*
           if-no-files-found: error
 
