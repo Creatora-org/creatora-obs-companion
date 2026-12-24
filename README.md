@@ -11,6 +11,20 @@ Use the accompanying `.sha256` file to check the archive. Native loading and pai
 
 Native source plugin. The server API is specified separately in `docs/CODEX_SERVER_IMPLEMENTATION.md`; it must be implemented before pairing works.
 
+## If macOS blocks Companion
+
+Check the installed bundle in Terminal with OBS closed.
+
+```sh
+plugin="$HOME/Library/Application Support/obs-studio/plugins/creatora-obs-companion.plugin"
+codesign --verify --deep --strict --verbose=2 "$plugin"
+codesign --display --verbose=4 "$plugin" 2>&1 | grep Signature
+```
+
+Expect a successful verification and `Signature=adhoc`. If verification fails, replace the entire bundle from a freshly verified archive. Avoid merging plugin folders. If macOS reports an unidentified developer and you trust the verified download, use [Apple's per-item approval instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security** if offered for Companion, then reopen OBS. A valid ad hoc signature does not establish an Apple-verified developer identity.
+
+If OBS still cannot load the plugin, open **Help → Log Files → View Current Log** and look for `creatora-obs-companion`, `dlopen` or `Library not loaded`. Include those lines and your macOS and OBS versions in the report.
+
 ## Twitch dashboard OBS control
 
 Open **Integrationen → OBS-Steuerung** in the Twitch dashboard. Enable source screenshots for the program preview, source movement for dragging unlocked sources, audio mute control for level meters and mute buttons, and output control for stream, recording, and virtual camera buttons. Configure these permissions on the paired device under **Mein Konto → OBS Companion**. Update the dashboard API and Companion together. Preview capture uses OBS's bundled WebSocket plugin in-process through Companion and needs no separate WebSocket connection.

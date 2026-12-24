@@ -48,7 +48,7 @@ Stable tag pushes check for an online, idle runner with the `self-hosted`, `macO
 2. Provide `MACOS_RUNNER_TOKEN` to Companion as an Actions secret with read-only **Administration** access for this repository. A CreatoraWave repository secret is scoped to that repository.
 3. Use an isolated build account with Xcode and macOS SDK 26 or newer, CMake, Python 3 and Git. Allow only trusted release workflows to run on the machine. Keep public repositories on hosted runners unless the self-hosted environment is isolated from credentials and other workloads.
 
-The selected Mac builds OBS development libraries and Companion for the requested architecture. Packaging checks both the plugin and bundled Qt WebSockets framework with `lipo`. A runner becoming unavailable after selection or a missing SDK requires a rerun.
+The selected Mac builds OBS development libraries and Companion for ARM64. Companion inherits the minimum macOS version from the OBS CMake cache. Packaging checks both binaries with `lipo` and signs the Qt WebSockets framework first, then the plugin, using `codesign --sign -`. No Apple account or signing certificate is required. Before upload, CI extracts the archive, verifies both ad hoc signatures and checks the plugin's minimum macOS version against OBS. A runner becoming unavailable after selection or a missing SDK requires a rerun.
 
 Windows publication proceeds independently of experimental builds. Check the **Attach experimental macOS and Linux packages** job for missing packages or checksum errors. Existing assets with matching digests are skipped. A conflicting asset is never overwritten. The Windows updater uses only signed Windows ZIPs.
 

@@ -423,8 +423,13 @@ jobs:
           echo "CREATORA_BUILD_VERSION=$version" >> "$GITHUB_ENV"
       - name: Configure companion
         run: |
+          # Match OBS's minimum macOS version even when the runner uses a newer SDK.
+          deployment_target=$(sed -n 's/^CMAKE_OSX_DEPLOYMENT_TARGET:STRING=//p' obs-studio/build_macos/CMakeCache.txt)
+          test -n "$deployment_target"
+          echo "MACOSX_DEPLOYMENT_TARGET=$deployment_target" >> "$GITHUB_ENV"
           cmake -S companion -B companion/build-macos -G Xcode \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$deployment_target" \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
             '-DCMAKE_INSTALL_RPATH=@loader_path/../Frameworks;@executable_path/../Frameworks' \
             -Dlibobs_DIR="$GITHUB_WORKSPACE/obs-studio/build_macos/libobs" \
@@ -437,6 +442,24 @@ jobs:
         run: cmake --build companion/build-macos --config Release --parallel 4
       - name: Package experimental macOS plugin
         run: python3 companion/scripts/package-experimental.py macos companion/build-macos "$CREATORA_BUILD_VERSION" companion/dist --arch arm64
+      - name: Verify ad hoc signatures and deployment target after extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          staging=$(mktemp -d "$RUNNER_TEMP/companion-verify.XXXXXX")
+          tar -xzf companion/dist/*-macos-arm64-experimental.tar.gz -C "$staging"
+          bundle="$staging/creatora-obs-companion.plugin"
+          framework="$bundle/Contents/Frameworks/QtWebSockets.framework"
+          codesign --verify --strict --deep --verbose=2 "$bundle"
+          for component in "$framework" "$bundle"; do
+            info=$(codesign --display --verbose=4 --arch arm64 "$component" 2>&1)
+            echo "$info"
+            grep -Fxq 'Signature=adhoc' <<< "$info"
+          done
+          binary="$bundle/Contents/MacOS/creatora-obs-companion"
+          minimum=$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')
+          echo "Companion minimum macOS $minimum, OBS target $MACOSX_DEPLOYMENT_TARGET"
+          test "$minimum" = "$MACOSX_DEPLOYMENT_TARGET"
       - name: Upload experimental artifact
         uses: actions/upload-artifact@v6
         with:
