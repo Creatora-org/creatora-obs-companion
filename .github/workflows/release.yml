@@ -349,25 +349,65 @@ jobs:
         id: select
         shell: python
         env:
+          HOSTED_MAC: macos-26
           GH_TOKEN: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_RUNNER_TOKEN || '' }}
         run: |
           import json, os, subprocess
-          runner = "macos-26"
+
+          runner = os.environ["HOSTED_MAC"]
           labels = ["self-hosted", "macOS", "ARM64"]
-          if os.environ.get("GH_TOKEN"):
+          repository = os.environ["GITHUB_REPOSITORY"]
+          org, repo = repository.split("/")
+
+          def fetch(path, key):
+              pages = json.loads(subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp", path], timeout=30))
+              return [item for page in pages for item in page[key]]
+
+          def idle_mac(runners, source):
+              matches = [r for r in runners if {label.lower() for label in labels}
+                         <= {label["name"].lower() for label in r["labels"]}]
+              online = [r for r in matches if r["status"] == "online"]
+              idle = [r for r in online if not r["busy"]]
+              print(f"{source}: visible={len(runners)}, matching={len(matches)}, "
+                    f"online={len(online)}, idle={len(idle)}")
+              return bool(idle)
+
+          def available():
+              errors = (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError)
               try:
-                  endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runners?per_page=100"
-                  pages = json.loads(subprocess.check_output(
-                      ["gh", "api", "--paginate", "--slurp", endpoint], timeout=30))
-                  for item in (r for page in pages for r in page["runners"]):
-                      available = {label["name"].lower() for label in item["labels"]}
-                      if (item["status"] == "online" and not item["busy"] and
-                              all(label.lower() in available for label in labels)):
-                          runner = labels
-                          break
-              except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError):
-                  print("::warning::Runner lookup failed. Using GitHub-hosted Apple Silicon.")
-          print("Apple Silicon runner:", runner)
+                  # GitHub expects the short repository name for this filter.
+                  base = f"orgs/{org}/actions/runner-groups"
+                  groups = fetch(f"{base}?visible_to_repository={repo}&per_page=100", "runner_groups")
+                  if not groups:
+                      print("::notice::No organization runner groups visible. Check repository access.")
+                  for group in groups:
+                      if (group.get("restricted_to_workflows") and
+                              os.environ["GITHUB_WORKFLOW_REF"] not in group.get("selected_workflows", [])):
+                          print("::notice::Skipping runner group restricted to other workflows.")
+                          continue
+                      path = f"{base}/{group['id']}/runners?per_page=100"
+                      if idle_mac(fetch(path, "runners"), f"Organization group {group['id']}"):
+                          return True
+              except errors as error:
+                  print(f"::warning::Organization lookup failed ({type(error).__name__}). "
+                        "Check MACOS_RUNNER_TOKEN organization Self-hosted runners read access.")
+              try:
+                  return idle_mac(fetch(f"repos/{repository}/actions/runners?per_page=100", "runners"),
+                                  "Repository")
+              except errors as error:
+                  print(f"::notice::Repository lookup failed ({type(error).__name__}). Using hosted macOS.")
+                  return False
+
+          if os.environ["GITHUB_EVENT_NAME"] != "push" or not os.environ["GITHUB_REF"].startswith("refs/tags/v"):
+              print("Only stable tag pushes use self-hosted runners.")
+          elif not os.environ.get("GH_TOKEN"):
+              print("::notice::MACOS_RUNNER_TOKEN is unavailable. Using hosted macOS.")
+          elif available():
+              runner = labels
+          else:
+              print("::notice::No eligible idle Mac found. Using hosted macOS.")
+          print("Selected macOS runner:", runner)
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print("runner=" + json.dumps(runner), file=out)
 
