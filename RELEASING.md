@@ -7,7 +7,7 @@ Versions use `YY.MM.V`: two-digit UTC year and month, followed by a positive rel
 ## Test versus stable tags
 
 - `tYY.MM.V` (e.g. `t26.12.1`): build the three Windows x64 targets **only** (OBS 32.1.2, OBS 32.2.2, and OBS 33.0.1). Publish their ZIPs and SHA-256 checksums as a GitHub **prerelease**. macOS/Linux jobs are skipped.
-- `vYY.MM.V` (e.g. `v26.12.1`): build all Windows targets **and** run experimental macOS and Linux CI. Publish the Windows ZIPs and checksums as a normal GitHub Release. The experimental artifacts remain in Actions, not the release.
+- `vYY.MM.V` (e.g. `v26.12.1`) publishes Windows packages first. Once the experimental jobs finish, the workflow attaches the available macOS and Linux archives and SHA-256 files to both the Companion release and its Creatora mirror.
 - Pushes to `main`: automatically run all existing CI jobs without publishing a release.
 - Feature-branch pushes and pull requests: **no automatic builds**.
 - Manual workflow dispatch (`Actions` → `Build and release OBS Companion` → `Run workflow`): select any branch, including feature branches, to build on demand without publishing a release.
@@ -38,7 +38,19 @@ GitHub Releases uses `--prerelease` for test tags so test builds do not replace 
 
 ## Experimental platforms
 
-The macOS and Linux jobs currently use `continue-on-error` and publish build artifacts for engineering validation only. They do not produce a verified installation package or appear in either GitHub Release type. They run for stable tags and ordinary CI, but skip on test tags.
+The experimental jobs target OBS 33 on Apple Silicon (arm64, including M4), Intel macOS and Linux x86_64. Each creates a versioned `.tar.gz` and `.sha256`. Ordinary CI keeps these files in Actions. Stable tag builds also upload them to GitHub Releases. Test tags remain Windows-only.
+
+### Sharing the CreatoraWave Mac
+
+Stable tag pushes check for an online, idle runner with the `self-hosted`, `macOS` and `ARM64` labels. The lookup runs on GitHub-hosted Ubuntu. Without access, an idle match or a token, the ARM64 build uses GitHub-hosted `macos-26`. Branch builds and manual runs always use hosted Macs. Intel builds use `macos-26-intel`.
+
+1. Check Companion's **Settings → Actions → Runners**. For an organization runner, grant only the intended repositories access through its runner group. A runner registered solely to CreatoraWave needs an organization registration or a separate runner installation for Companion.
+2. Provide `MACOS_RUNNER_TOKEN` to Companion as an Actions secret with read-only **Administration** access for this repository. A CreatoraWave repository secret is scoped to that repository.
+3. Use an isolated build account with Xcode and macOS SDK 26 or newer, CMake, Python 3 and Git. Allow only trusted release workflows to run on the machine. Keep public repositories on hosted runners unless the self-hosted environment is isolated from credentials and other workloads.
+
+The selected Mac builds OBS development libraries and Companion for the requested architecture. Packaging checks both the plugin and bundled Qt WebSockets framework with `lipo`. A runner becoming unavailable after selection or a missing SDK requires a rerun.
+
+Windows publication proceeds independently of experimental builds. Check the **Attach experimental macOS and Linux packages** job for missing packages or checksum errors. Existing assets with matching digests are skipped. A conflicting asset is never overwritten. The Windows updater uses only signed Windows ZIPs.
 
 **Manual builds:** `workflow_dispatch` remains available on any selectable branch; ensure the workflow file exists on the selected ref. Manual dispatch never publishes a release because the publishing job requires a tag `push` event.
 

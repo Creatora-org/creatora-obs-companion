@@ -233,7 +233,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release download "$GITHUB_REF_NAME" --dir dist --clobber
+            gh release download "$GITHUB_REF_NAME" --pattern '*.zip' --dir dist --clobber
             exit 0
           fi
           case "$GITHUB_REF_NAME" in
@@ -254,7 +254,11 @@ jobs:
           test "${#packages[@]}" -eq 3
           for package in "${packages[@]}"; do test -f "$package"; done
           tag="companion-$GITHUB_REF_NAME"
-          flags=(--title "Creatora OBS Companion $GITHUB_REF_NAME" --notes "Windows x64 packages for supported OBS versions.")
+          notes="Windows x64 packages for supported OBS versions."
+          if [[ "$GITHUB_REF_NAME" == v* ]]; then
+            notes+=" Experimental OBS 33 packages for Apple Silicon, Intel macOS and Linux x86_64 are attached as builds succeed."
+          fi
+          flags=(--title "Creatora OBS Companion $GITHUB_REF_NAME" --notes "$notes")
           if [[ "$GITHUB_REF_NAME" == t* ]]; then flags+=(--prerelease); fi
           if gh release view "$tag" >/dev/null 2>&1; then
             for file in "${packages[@]}"; do
@@ -271,12 +275,102 @@ jobs:
           fi
 
 
-  # Experimental platform builds. Not included in stable releases until pairing
-  # credential storage, OBS loading, and package layout are verified on-device.
-  macos:
+  # Publish after the Windows release exists. A failed experimental build must
+  # not block Windows or prevent the other platform's package from being attached.
+  publish-experimental:
+    name: Attach experimental macOS and Linux packages
+    needs: [publish, macos, linux]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download experimental packages
+        uses: actions/download-artifact@v7
+        with:
+          pattern: creatora-obs-companion-*-experimental
+          merge-multiple: true
+          path: experimental
+      - name: Verify and attach to both releases
+        env:
+          PRIMARY_TOKEN: ${{ github.token }}
+          MIRROR_TOKEN: ${{ secrets.CREATORA_RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd experimental
+          attach() {
+            local tag="$1" file="$2" digest
+            digest=$(gh api "repos/$GH_REPO/releases/tags/$tag" \
+              --jq ".assets[] | select(.name == \"$file\") | .digest")
+            if [[ -z "$digest" ]]; then
+              gh release upload "$tag" "$file"
+            else
+              test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            fi
+          }
+          published=0
+          for platform in macos-arm64 macos-x86_64 linux-x86_64; do
+            package="creatora-obs-companion-$GITHUB_REF_NAME-obs33.0-$platform-experimental.tar.gz"
+            if [[ ! -s "$package" || ! -s "$package.sha256" ]]; then
+              echo "::warning::No complete $platform package was built"
+              continue
+            fi
+            sha256sum --check "$package.sha256"
+            for file in "$package" "$package.sha256"; do
+              GH_TOKEN="$PRIMARY_TOKEN" GH_REPO="$GITHUB_REPOSITORY" attach "$GITHUB_REF_NAME" "$file"
+              GH_TOKEN="$MIRROR_TOKEN" GH_REPO=Creatora-org/creatora-releases attach "companion-$GITHUB_REF_NAME" "$file"
+            done
+            published=$((published + 1))
+          done
+          test "$published" -gt 0
+
+  select-macos-runner:
     if: github.ref_type != 'tag' || startsWith(github.ref_name, 'v')
-    name: macOS x86_64 / OBS 33 (experimental)
-    runs-on: macos-26-intel
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+    steps:
+      - name: Choose an idle Apple Silicon runner for stable tags
+        id: select
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_RUNNER_TOKEN || '' }}
+        run: |
+          import json, os, subprocess
+          runner = "macos-26"
+          labels = ["self-hosted", "macOS", "ARM64"]
+          if os.environ.get("GH_TOKEN"):
+              try:
+                  endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runners?per_page=100"
+                  pages = json.loads(subprocess.check_output(
+                      ["gh", "api", "--paginate", "--slurp", endpoint], timeout=30))
+                  for item in (r for page in pages for r in page["runners"]):
+                      available = {label["name"].lower() for label in item["labels"]}
+                      if (item["status"] == "online" and not item["busy"] and
+                              all(label.lower() in available for label in labels)):
+                          runner = labels
+                          break
+              except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError):
+                  print("::warning::Runner lookup failed. Using GitHub-hosted Apple Silicon.")
+          print("Apple Silicon runner:", runner)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("runner=" + json.dumps(runner), file=out)
+
+  macos:
+    needs: select-macos-runner
+    name: macOS ${{ matrix.arch }} / OBS 33 (experimental)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-26-intel
+          - arch: arm64
+            runner: ${{ fromJSON(needs.select-macos-runner.outputs.runner) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     continue-on-error: true
     steps:
@@ -304,13 +398,14 @@ jobs:
           cache: true
       - name: Verify macOS SDK
         run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
           test "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -ge 26
       - name: Configure OBS development libraries
         working-directory: obs-studio
         run: |
-          cmake --preset macos -DENABLE_BROWSER=OFF -DENABLE_VLC=OFF -DENABLE_AJA=OFF -DENABLE_SCRIPTING=OFF -DENABLE_VIRTUALCAM=OFF "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6"
+          cmake --preset macos -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DENABLE_BROWSER=OFF -DENABLE_VLC=OFF -DENABLE_AJA=OFF -DENABLE_SCRIPTING=OFF -DENABLE_VIRTUALCAM=OFF "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6"
       - name: Build OBS development libraries
         working-directory: obs-studio
         run: cmake --build build_macos --target obs-frontend-api --config Release --parallel 4
@@ -325,6 +420,9 @@ jobs:
       - name: Configure companion
         run: |
           cmake -S companion -B companion/build-macos -G Xcode \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            '-DCMAKE_INSTALL_RPATH=@loader_path/../Frameworks;@executable_path/../Frameworks' \
             -Dlibobs_DIR="$GITHUB_WORKSPACE/obs-studio/build_macos/libobs" \
             -Dobs-frontend-api_DIR="$GITHUB_WORKSPACE/obs-studio/build_macos/frontend/api" \
             -DCMAKE_MODULE_PATH="$GITHUB_WORKSPACE/obs-studio/cmake/finders" \
@@ -333,15 +431,12 @@ jobs:
             -DCREATORA_BUILD_VERSION="$CREATORA_BUILD_VERSION"
       - name: Build companion
         run: cmake --build companion/build-macos --config Release --parallel 4
-      - name: Archive experimental binaries
-        run: |
-          mkdir -p companion/dist
-          find companion/build-macos -type f \( -name 'creatora-obs-companion.so' -o -name 'creatora-obs-companion.dylib' \) -exec cp {} companion/dist/ \;
-          test -n "$(find companion/dist -type f)"
+      - name: Package experimental macOS plugin
+        run: python3 companion/scripts/package-experimental.py macos companion/build-macos "$CREATORA_BUILD_VERSION" companion/dist --arch ${{ matrix.arch }}
       - name: Upload experimental artifact
         uses: actions/upload-artifact@v6
         with:
-          name: creatora-obs-companion-macos-experimental
+          name: creatora-obs-companion-macos-${{ matrix.arch }}-experimental
           path: companion/dist/*
           if-no-files-found: error
 
@@ -427,6 +522,7 @@ jobs:
       - name: Configure companion
         run: |
           cmake -S companion -B companion/build-linux -G Ninja \
+            -DCMAKE_SKIP_BUILD_RPATH=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -Dlibobs_DIR="$GITHUB_WORKSPACE/obs-studio/build_ubuntu/libobs" \
             -Dobs-frontend-api_DIR="$GITHUB_WORKSPACE/obs-studio/build_ubuntu/frontend/api" \
@@ -435,11 +531,8 @@ jobs:
             -DCREATORA_BUILD_VERSION="$CREATORA_BUILD_VERSION"
       - name: Build companion
         run: cmake --build companion/build-linux --parallel 4
-      - name: Archive experimental binary
-        run: |
-          mkdir -p companion/dist
-          find companion/build-linux -name 'creatora-obs-companion.so' -type f -exec cp {} companion/dist/ \;
-          test -s companion/dist/creatora-obs-companion.so
+      - name: Package experimental Linux plugin
+        run: python3 companion/scripts/package-experimental.py linux companion/build-linux "$CREATORA_BUILD_VERSION" companion/dist
       - name: Upload experimental artifact
         uses: actions/upload-artifact@v6
         with:

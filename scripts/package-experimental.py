@@ -1,0 +1,88 @@
+"""Package the native OBS 33 CI builds without requiring an installer."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+PLUGIN = "creatora-obs-companion"
+
+
+def mac_bundle(stage, binary, version, arch):
+    bundle = stage / (PLUGIN + ".plugin")
+    contents = bundle / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    executable = contents / "MacOS" / PLUGIN
+    shutil.copyfile(binary, executable)
+    executable.chmod(0o755)
+    with (contents / "Info.plist").open("wb") as stream:
+        plistlib.dump({
+            "CFBundleExecutable": PLUGIN,
+            "CFBundleIdentifier": "org.creatora.obs-companion",
+            "CFBundleName": "Creatora OBS Companion",
+            "CFBundlePackageType": "BNDL",
+            "CFBundleShortVersionString": version,
+            "CFBundleVersion": version,
+        }, stream)
+
+    # OBS provides the core Qt frameworks. Ship the additional WebSockets module.
+    framework = "QtWebSockets.framework"
+    source = Path(os.environ["QT_ROOT_DIR"]) / "lib" / framework
+    target = contents / "Frameworks" / framework
+    shutil.copytree(source, target, symlinks=True,
+                    ignore=shutil.ignore_patterns("Headers", "*.dSYM", "*_debug*"))
+    for path in (executable, target / "QtWebSockets"):
+        subprocess.run(["lipo", str(path), "-verify_arch", arch], check=True)
+    for path in (target, bundle):
+        subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", str(bundle)], check=True)
+    return bundle
+
+
+def package(platform, build, version, output, arch="x86_64"):
+    if arch not in ("arm64", "x86_64") or (platform == "linux" and arch != "x86_64"):
+        raise ValueError(f"Unsupported package: {platform} {arch}")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Invalid build version")
+    extensions = (".so", ".dylib") if platform == "macos" else (".so",)
+    binaries = [p for p in build.rglob(PLUGIN + ".*") if p.is_file()
+                and p.name in {PLUGIN + ext for ext in extensions} and p.stat().st_size]
+    if len(binaries) != 1:
+        raise ValueError(f"Expected one {platform} plugin binary, found {binaries}")
+
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / f"{PLUGIN}-v{version}-obs33.0-{platform}-{arch}-experimental.tar.gz"
+    with tempfile.TemporaryDirectory() as temp:
+        if platform == "macos":
+            root = mac_bundle(Path(temp), binaries[0], version, arch)
+        else:
+            root = Path(temp) / PLUGIN
+            (root / "data").mkdir(parents=True)
+            shutil.copy2(binaries[0], root / (PLUGIN + ".so"))
+        def archive_permissions(entry):
+            if entry.isfile() and entry.name.endswith("/MacOS/" + PLUGIN):
+                entry.mode = 0o755
+            return entry
+
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(root, arcname=root.name, filter=archive_permissions)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(".gz.sha256").write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
+    print(archive)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("platform", choices=("macos", "linux"))
+    parser.add_argument("build", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--arch", choices=("x86_64", "arm64"), default="x86_64")
+    args = parser.parse_args()
+    package(args.platform, args.build, args.version, args.output, args.arch)
