@@ -46,6 +46,14 @@ int main()
         !selectPackage(assets, "v26.12.15", "33.1.0-beta1", "6.8.3").isEmpty()) return 8;
     QJsonObject manifest{{"tag_name", "v26.12.15"}, {"draft", false}, {"prerelease", false}, {"assets", assets}};
     if (!validManifest(manifest) || validManifest({})) return 9;
+    for (auto platform : {"macos-arm64", "linux-x86_64"}) {
+        const auto archive = QString("creatora-obs-companion-v26.12.15-obs33.0-%1-experimental.tar.gz").arg(platform);
+        for (auto suffix : {"", ".sha256", ".sig"})
+            assets.append(QJsonObject{{"name", archive + suffix}, {"state", "uploaded"}, {"size", 384}});
+    }
+    manifest["assets"] = assets;
+    if (!validManifest(manifest) || preview() != "33.1.0-beta1" ||
+        !signedPackage(assets, "v26.12.15", "33.0")) return 14;
     manifest["prerelease"] = true;
     if (validManifest(manifest)) return 10;
     manifest["prerelease"] = false;

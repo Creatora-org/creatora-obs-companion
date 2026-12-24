@@ -50,7 +50,7 @@ Stable tag pushes check for an online, idle runner with the `self-hosted`, `macO
 
 The selected Mac builds OBS development libraries and Companion for ARM64. Companion inherits the minimum macOS version from the OBS CMake cache. Packaging checks both binaries with `lipo` and signs the Qt WebSockets framework first, then the plugin, using `codesign --sign -`. No Apple account or signing certificate is required. Before upload, CI extracts the archive, verifies both ad hoc signatures and checks the plugin's minimum macOS version against OBS. A runner becoming unavailable after selection or a missing SDK requires a rerun.
 
-Windows publication proceeds independently of experimental builds. Check the **Attach experimental macOS and Linux packages** job for missing packages or checksum errors. Existing assets with matching digests are skipped. A conflicting asset is never overwritten. The Windows updater uses only signed Windows ZIPs.
+Windows publication proceeds independently of experimental builds. Check the **Attach experimental macOS and Linux packages** job for missing packages or checksum errors. Both release pages receive the archives, checksums and detached signatures. Existing package assets must match their published digests. Only `latest.json` is refreshed after the experimental uploads. The Windows updater uses only signed Windows ZIPs.
 
 **Manual builds:** `workflow_dispatch` remains available on any selectable branch; ensure the workflow file exists on the selected ref. Manual dispatch never publishes a release because the publishing job requires a tag `push` event.
 
@@ -66,17 +66,27 @@ compatibility variants based only on CMake compile success.
 ## In-app update channels
 
 - Test builds from `tYY.MM.V` tags compile with `CREATORA_RELEASE_CHANNEL=test`. The companion checks the GitHub Releases list and considers both official `tYY.MM.V` prereleases and `vYY.MM.V` stable releases. It selects the highest calendar version and prefers a stable release when both channels have the same version. A test build can therefore upgrade to the stable release of its own version.
-- Stable builds from `vYY.MM.V` tags first fetch `/releases/latest/download/latest.json` from the Companion repository. CI includes Windows package names, sizes and signature availability in that asset. Missing or invalid manifests fall back to the GitHub Releases API. Successful checks are cached separately per channel for 15 minutes within OBS. API rate limits pause API requests until the displayed local retry time. Users can opt into test releases in Settings → Updates and switch back without a downgrade.
+- Stable builds from `vYY.MM.V` tags first fetch `/releases/latest/download/latest.json` from the Companion repository. The manifest initially lists the Windows assets. After native publication it also lists available Mac and Linux archives, checksums and signatures. Missing or invalid manifests fall back to the GitHub Releases API. Successful checks are cached separately per channel for 15 minutes within OBS. API rate limits pause API requests until the displayed local retry time. Users can opt into test releases in Settings → Updates and switch back without a downgrade.
 - Non-tag/manual builds default to stable update checks. Local builds can opt in using `./scripts/build-obs33.ps1 -ReleaseChannel test` (with the usual OBS SDK arguments).
 - No update is shown when the selected release is older than the running build or is the same test version. Both channels preserve manual installation.
 
-## Windows update signing
+## Release package signing
 
 The first trusted build needs a manual installation. Configure the GitHub Actions secret `CREATORA_UPDATE_PRIVATE_KEY` with a dedicated RSA PEM private key (3072 bits or larger, exponent 65537) and the Actions variable `CREATORA_UPDATE_MODULUS` with the Base64 big-endian public modulus. Only the public modulus goes into Windows builds. Protect release tags and restrict signing credentials to trusted workflows. Never commit the private key. Changing this key requires another manual bootstrap.
 
 For an existing public key, derive the variable with `openssl rsa -pubin -in public.pem -noout -modulus | cut -d= -f2 | xxd -r -p | openssl base64 -A`. When neither setting exists, releases remain manual. A partial or mismatched configuration fails publication.
 
-CI signs the tag, ZIP filename and lowercase SHA-256 digest separated by LF with no trailing newline. Each archive needs both `.sha256` and `.sig` assets. The updater verifies these before offering a restart and again before installation.
+GitHub-hosted Ubuntu signs the Companion tag, exact archive filename and lowercase SHA-256 digest separated by LF with no trailing newline. The mirror uses the same signatures and original `v` tag. The Windows updater verifies these before offering a restart and again before installation. Mac and Linux installation is manual. The Mac bundle retains its separate Apple ad hoc signature.
+
+To verify a downloaded stable package, place its `.sig` alongside it and use an independently trusted release public key in PEM format. Set `tag` and `file` to match the download.
+
+```sh
+tag=v26.12.24
+file="creatora-obs-companion-$tag-obs33.0-macos-arm64-experimental.tar.gz"
+digest=$(openssl dgst -sha256 -r "$file" | cut -d' ' -f1)
+printf '%s\n%s\n%s' "$tag" "$file" "$digest" |
+  openssl dgst -sha256 -verify public.pem -signature "$file.sig"
+```
 
 | Running OBS | Qt runtime | Windows x64 package |
 |---|---|---|

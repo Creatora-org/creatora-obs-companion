@@ -209,20 +209,30 @@ jobs:
           pattern: creatora-obs-companion-obs*-windows-x64
           merge-multiple: true
           path: dist
-      - name: Sign release identifiers and checksums
+      - name: Check Windows artifact count
+        run: test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 6
+      - &sign-packages
+        name: Verify checksums and sign release packages
         env:
           SIGNING_KEY: ${{ secrets.CREATORA_UPDATE_PRIVATE_KEY }}
           MODULUS: ${{ vars.CREATORA_UPDATE_MODULUS }}
         run: |
           set -euo pipefail
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 6
+          shopt -s nullglob
+          packages=(dist/*.zip dist/*.tar.gz)
+          for file in "${packages[@]}"; do
+            test ! -e "$file.sig" && test ! -L "$file.sig" || exit 1
+            test -s "$file" && test -s "$file.sha256" || exit 1
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            test "$(tr -d '\r' < "$file.sha256")" = "$digest  ${file##*/}"
+          done
           if [[ -z "$SIGNING_KEY" && -z "$MODULUS" ]]; then
             echo "::warning::No update signing key configured. Manual install only."
             exit 0
           fi
           actual=$(openssl rsa -in <(printf '%s\n' "$SIGNING_KEY") -noout -modulus | cut -d= -f2 | xxd -r -p | base64 -w0)
           test -n "$MODULUS" && test "$actual" = "$MODULUS" || exit 1
-          for file in dist/*.zip; do
+          for file in "${packages[@]}"; do
             digest=$(sha256sum "$file" | cut -d' ' -f1)
             printf '%s\n%s\n%s' "$GITHUB_REF_NAME" "${file##*/}" "$digest" |
               openssl dgst -sha256 -sign <(printf '%s\n' "$SIGNING_KEY") -out "$file.sig"
@@ -245,7 +255,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release download "$GITHUB_REF_NAME" --pattern '*.zip' --dir dist --clobber
+            # Mirror the original signed ZIPs even if a rerun produced different bytes.
+            mkdir original
+            gh release download "$GITHUB_REF_NAME" --pattern '*.zip*' --dir original
+            echo "WINDOWS_DIR=original" >> "$GITHUB_ENV"
             exit 0
           fi
           case "$GITHUB_REF_NAME" in
@@ -262,8 +275,10 @@ jobs:
           GH_REPO: Creatora-org/creatora-releases
         run: |
           set -euo pipefail
-          packages=(dist/*.zip)
-          test "${#packages[@]}" -eq 3
+          dir="${WINDOWS_DIR:-dist}"
+          zips=("$dir"/*.zip)
+          test "${#zips[@]}" -eq 3
+          packages=("$dir"/*.zip*)
           for package in "${packages[@]}"; do test -f "$package"; done
           tag="companion-$GITHUB_REF_NAME"
           notes="Windows x64 packages for supported OBS versions."
@@ -304,14 +319,15 @@ jobs:
         with:
           pattern: creatora-obs-companion-*-experimental
           merge-multiple: true
-          path: experimental
+          path: dist
+      - *sign-packages
       - name: Verify and attach to both releases
         env:
           PRIMARY_TOKEN: ${{ github.token }}
           MIRROR_TOKEN: ${{ secrets.CREATORA_RELEASES_TOKEN }}
         run: |
           set -euo pipefail
-          cd experimental
+          cd dist
           attach() {
             local tag="$1" file="$2" digest
             digest=$(gh api "repos/$GH_REPO/releases/tags/$tag" \
@@ -329,14 +345,44 @@ jobs:
               echo "::warning::No complete $platform package was built"
               continue
             fi
-            sha256sum --check "$package.sha256"
-            for file in "$package" "$package.sha256"; do
+            files=("$package" "$package.sha256")
+            if [[ -s "$package.sig" ]]; then files+=("$package.sig"); fi
+            for file in "${files[@]}"; do
               GH_TOKEN="$PRIMARY_TOKEN" GH_REPO="$GITHUB_REPOSITORY" attach "$GITHUB_REF_NAME" "$file"
               GH_TOKEN="$MIRROR_TOKEN" GH_REPO=Creatora-org/creatora-releases attach "companion-$GITHUB_REF_NAME" "$file"
             done
             published=$((published + 1))
           done
           test "$published" -gt 0
+      - name: Publish complete stable manifest on both releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIRROR_TOKEN: ${{ secrets.CREATORA_RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > release.json
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          release = json.loads(Path("release.json").read_text())
+          tag = os.environ["GITHUB_REF_NAME"]
+          assets = [{"name": a["name"], "size": a["size"], "state": a["state"]}
+                    for a in release["assets"] if a["name"].startswith(f"creatora-obs-companion-{tag}-obs")
+                    and a["state"] == "uploaded" and a["size"] > 0]
+          if sum(a["name"].endswith("-win64.zip") for a in assets) != 3:
+              raise SystemExit("Missing Windows packages in release")
+          names = {a["name"] for a in assets}
+          for archive in Path("dist").glob("*.tar.gz"):
+              if archive.name not in names or archive.name + ".sha256" not in names:
+                  raise SystemExit(f"Missing experimental package or checksum for {archive.name}")
+              if Path(str(archive) + ".sig").exists() and archive.name + ".sig" not in names:
+                  raise SystemExit(f"Missing signature for {archive.name}")
+          manifest = {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets}
+          Path("latest.json").write_text(json.dumps(manifest), encoding="utf-8")
+          PY
+          gh release upload "$GITHUB_REF_NAME" latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          GH_TOKEN="$MIRROR_TOKEN" gh release upload "companion-$GITHUB_REF_NAME" latest.json \
+            --repo Creatora-org/creatora-releases --clobber
 
   select-macos-runner:
     if: github.ref_type != 'tag' || startsWith(github.ref_name, 'v')

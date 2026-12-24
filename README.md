@@ -7,7 +7,7 @@ Windows x64 is the primary platform. Stable releases also include experimental O
 - **macOS** — Choose `macos-arm64` for native Apple Silicon OBS (including M4). Extract one `.plugin` bundle to `~/Library/Application Support/obs-studio/plugins/`. The bundle is ad hoc signed and has no Apple notarization.
 - **Linux x86_64** — Extract the `creatora-obs-companion` directory to `$XDG_DATA_HOME/obs-studio/plugins/` (normally `~/.local/share/obs-studio/plugins/`). The native build targets Ubuntu 26.04 and requires compatible Qt 6 WebSockets and FFmpeg libraries.
 
-Use the accompanying `.sha256` file to check the archive. Native loading and pairing have not been verified on these platforms. Windows credential protection and automatic installation are unavailable there.
+Use the accompanying `.sha256` file to check the archive. Signed releases also provide detached RSA signatures (`.sig`) for every platform. See [package verification](RELEASING.md#release-package-signing). Native loading and pairing have not been verified on macOS and Linux. Automatic installation remains Windows-only.
 
 Native source plugin. The server API is specified separately in `docs/CODEX_SERVER_IMPLEMENTATION.md`; it must be implemented before pairing works.
 
