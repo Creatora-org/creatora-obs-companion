@@ -5,6 +5,7 @@
 #include <obs-frontend-api.h>
 #include <memory>
 #include "recording-splitter.hpp"
+#include "chapter-hotkeys.hpp"
 
 class QComboBox;
 class QLabel;
@@ -37,6 +38,8 @@ private:
     int chapters = 0;
     bool closed = false, editing = false, automatic = false;
     obs_hotkey_id toggleKey, chapterKey;
+    QJsonArray chapterPresets;
+    ChapterHotkeys chapterKeys;
 
     QJsonObject profile() const;
     void save();

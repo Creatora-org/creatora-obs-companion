@@ -10,6 +10,7 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGridLayout>
+#include <QInputDialog>
 #include <QMap>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -252,6 +253,53 @@ void SourceRecordingDock::configure()
         mixes->addWidget(input, i + 2, 1);
         mixes->addWidget(label, i + 2, 2);
     }
+    auto *chaptersPage = new QWidget;
+    tabs->addTab(chaptersPage, "Chapter hotkeys");
+    auto *chapterLayout = new QVBoxLayout(chaptersPage);
+    auto *chapterHint = new QLabel("Add labels shared by all recording profiles. After saving, open OBS Settings → Hotkeys "
+                                  "and search for “Creatora: Chapter” to assign shortcuts.");
+    chapterHint->setWordWrap(true);
+    chapterLayout->addWidget(chapterHint);
+    auto *presets = new QListWidget;
+    chapterLayout->addWidget(presets);
+    for (const auto &value : chapterPresets) {
+        const auto preset = value.toObject();
+        auto *item = new QListWidgetItem(preset["label"].toString(), presets);
+        item->setData(Qt::UserRole, preset["id"].toString());
+    }
+    auto *chapterActions = new QHBoxLayout;
+    chapterLayout->addLayout(chapterActions);
+    auto *addLabel = new QPushButton("Add label");
+    auto *renameLabel = new QPushButton("Rename");
+    auto *removeLabel = new QPushButton("Remove");
+    for (auto *button : {addLabel, renameLabel, removeLabel}) chapterActions->addWidget(button);
+    auto selectionChanged = [=](int row) {
+        renameLabel->setEnabled(row >= 0);
+        removeLabel->setEnabled(row >= 0);
+    };
+    connect(presets, &QListWidget::currentRowChanged, &dialog, selectionChanged);
+    selectionChanged(presets->currentRow());
+    auto editLabel = [presets](QListWidgetItem *item) {
+        bool ok = false;
+        const auto text = QInputDialog::getText(presets, "Chapter hotkey", "Chapter label", QLineEdit::Normal,
+                                                item ? item->text() : QString(), &ok).trimmed();
+        if (!ok) return;
+        const auto matches = presets->findItems(text, Qt::MatchFixedString);
+        if (text.isEmpty() || (!matches.isEmpty() && matches.first() != item)) {
+            QMessageBox::warning(presets, "Chapter hotkey", "Enter a unique, non-empty chapter label.");
+            return;
+        }
+        if (!item) {
+            item = new QListWidgetItem(presets);
+            item->setData(Qt::UserRole, QUuid::createUuid().toString(QUuid::WithoutBraces));
+        }
+        item->setText(text);
+        presets->setCurrentItem(item);
+    };
+    connect(addLabel, &QPushButton::clicked, &dialog, [=] { editLabel(nullptr); });
+    connect(renameLabel, &QPushButton::clicked, &dialog, [=] { editLabel(presets->currentItem()); });
+    connect(presets, &QListWidget::itemDoubleClicked, &dialog, editLabel);
+    connect(removeLabel, &QPushButton::clicked, &dialog, [=] { delete presets->takeItem(presets->currentRow()); });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -286,6 +334,21 @@ void SourceRecordingDock::configure()
             QMessageBox::warning(&dialog, "Profile", "Choose a recording folder, video and audio tracks.");
             return;
         }
+        QJsonArray updated;
+        for (int i = 0; i < presets->count(); ++i) {
+            const auto *item = presets->item(i);
+            updated.append(QJsonObject{{"id", item->data(Qt::UserRole).toString()}, {"label", item->text()}});
+        }
+        if (updated != chapterPresets) {
+            auto *config = obs_frontend_get_profile_config();
+            if (!settings || !chapterKeys.load(updated, config, hotkey, this)) {
+                chapterKeys.load(chapterPresets, config, hotkey, this);
+                QMessageBox::warning(&dialog, "Chapter hotkeys", "Could not register the chapter hotkeys.");
+                return;
+            }
+            chapterPresets = updated;
+            settings->setValue("chapterPresets", QJsonDocument(chapterPresets).toJson(QJsonDocument::Compact));
+        }
         profiles[key] = QJsonObject{{"folder", folder->text()}, {"video", videos}, {"audio", audioTracks},
                                     {"mkv", format->currentIndex() == 1}, {"follow", follow->isChecked()},
                                     {"scenes", scenes->isChecked()}};
@@ -305,6 +368,7 @@ SourceRecordingDock::SourceRecordingDock()
         settings = std::make_unique<QSettings>(QString::fromUtf8(path), QSettings::IniFormat);
         bfree(path);
         profiles = QJsonDocument::fromJson(settings->value("profiles").toByteArray()).object();
+        chapterPresets = QJsonDocument::fromJson(settings->value("chapterPresets").toByteArray()).array();
     }
     auto *layout = new QVBoxLayout(this);
     auto *row = new QHBoxLayout;
@@ -526,13 +590,10 @@ void SourceRecordingDock::loadKeys()
 {
     auto *config = obs_frontend_get_profile_config();
     if (!config) return;
-    for (auto id : {toggleKey, chapterKey}) {
-        const auto *json = config_get_string(config, "Hotkeys",
-            id == toggleKey ? "Creatora.SourceRecord" : "Creatora.SourceChapter");
-        OBSDataAutoRelease data = json ? obs_data_create_from_json(json) : nullptr;
-        OBSDataArrayAutoRelease bindings = data ? obs_data_get_array(data, "bindings") : nullptr;
-        obs_hotkey_load(id, bindings);
-    }
+    loadRecordingBinding(config, toggleKey, "Creatora.SourceRecord");
+    loadRecordingBinding(config, chapterKey, "Creatora.SourceChapter");
+    if (!chapterKeys.load(chapterPresets, config, hotkey, this))
+        showStatus("Could not register the chapter hotkeys.");
 }
 
 void SourceRecordingDock::hotkey(void *data, obs_hotkey_id id, obs_hotkey_t *, bool pressed)
@@ -540,7 +601,13 @@ void SourceRecordingDock::hotkey(void *data, obs_hotkey_id id, obs_hotkey_t *, b
     if (!pressed) return;
     auto *dock = static_cast<SourceRecordingDock *>(data);
     QMetaObject::invokeMethod(dock, [dock, id] {
-        if (!dock->closed) (id == dock->toggleKey ? dock->toggle : dock->mark)->click();
+        if (dock->closed) return;
+        if (id == dock->toggleKey) dock->toggle->click();
+        else if (id == dock->chapterKey) dock->mark->click();
+        else if (dock->mark->isEnabled()) {
+            const auto label = dock->chapterKeys.label(id);
+            if (!label.isEmpty()) dock->chapter(label);
+        }
     }, Qt::QueuedConnection);
 }
 
@@ -583,6 +650,7 @@ void SourceRecordingDock::shutdown()
     obs_frontend_remove_event_callback(eventCallback, this);
     obs_hotkey_unregister(toggleKey);
     obs_hotkey_unregister(chapterKey);
+    chapterKeys.clear();
     splitter.cancel();
     if (remux) {
         remux->disconnect(this);

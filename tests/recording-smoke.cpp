@@ -1,6 +1,7 @@
 // Run from the OBS runtime bin/64bit directory with the runtime on PATH.
 #include "recording-session.hpp"
 #include "recording-splitter.hpp"
+#include "chapter-hotkeys.hpp"
 #include <QTimer>
 #include <QCoreApplication>
 #include <QDir>
@@ -10,6 +11,36 @@
 #include <windows.h>
 #include <util/platform.h>
 #include <cmath>
+
+static bool testChapterHotkeys(RecordingSession &session)
+{
+    config_t *raw = nullptr;
+    if (config_open_string(&raw, "[Hotkeys]\n") != CONFIG_SUCCESS) return false;
+    std::unique_ptr<config_t, decltype(&config_close)> config(raw, config_close);
+    const auto uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto key = ("Creatora.SourceChapter." + uuid).toUtf8();
+    config_set_string(raw, "Hotkeys", key.constData(), R"({"bindings":[{"key":"OBS_KEY_F13"}]})");
+    struct Probe {
+        ChapterHotkeys keys;
+        QStringList labels;
+    } probe;
+    auto callback = [](void *data, obs_hotkey_id id, obs_hotkey_t *, bool pressed) {
+        auto *probe = static_cast<Probe *>(data);
+        if (pressed) probe->labels << probe->keys.label(id);
+    };
+    auto reload = [&](const QString &label, config_t *profile) {
+        QJsonArray presets{QJsonObject{{"id", uuid}, {"label", label}},
+                           QJsonObject{{"id", QUuid::createUuid().toString()}, {"label", "Other"}}};
+        if (!probe.keys.load(presets, profile, callback, &probe)) return false;
+        obs_hotkey_inject_event({0, OBS_KEY_F13}, true);
+        return true;
+    };
+    if (!reload("Highlight", raw) || !reload("Best play", raw) || !reload("Unbound", nullptr)) return false;
+    probe.keys.clear();
+    obs_hotkey_inject_event({0, OBS_KEY_F13}, true);
+    if (probe.labels != QStringList{"Highlight", "Best play"}) return false;
+    return session.chapter(probe.labels.last());
+}
 
 static void tones(obs_source_t *low, obs_source_t *high, int blocks)
 {
@@ -129,7 +160,8 @@ static bool record(const QString &folder, const QString &encoder, bool pause)
     } else {
         tones(low, high, 150);
     }
-    const bool inserted = session.chapter("Test marker");
+    const bool inserted = QCoreApplication::arguments().contains("--chapter-hotkeys")
+        ? testChapterHotkeys(session) : session.chapter("Test marker");
     if (session.canPause != pause) return false;
     if (pause) {
         if (!obs_output_pause(session.output, true) || session.chapter("Paused")) return false;

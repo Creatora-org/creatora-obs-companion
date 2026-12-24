@@ -95,6 +95,7 @@ add_library(creatora-obs-companion MODULE
   src/multistream.hpp
   src/source-recording.cpp
   src/source-recording.hpp
+  src/chapter-hotkeys.hpp
   src/recording-session.cpp
   src/recording-session.hpp
   src/recording-splitter.cpp
