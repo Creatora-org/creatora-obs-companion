@@ -2,6 +2,13 @@
 #include "live-viewer.hpp"
 #include "viewer-login.hpp"
 #include "multistream.hpp"
+#include "source-recording.hpp"
+#include "update-target.hpp"
+#include <QTemporaryDir>
+#include <QProcess>
+#include <QApplication>
+#include <QFile>
+#include <QDir>
 #include "companion-applications.hpp"
 #include <obs.h>
 #include <obs-frontend-api.h>
@@ -78,6 +85,10 @@
 
 // OBS_DECLARE_MODULE() lives in plugin.cpp, so resolve the module's path there.
 char *creatoraModuleConfigPath(const char *file);
+QString creatoraPluginPath();
+#ifndef CREATORA_UPDATE_MODULUS
+#define CREATORA_UPDATE_MODULUS ""
+#endif
 
 namespace {
 obs_sceneitem_t *findControlItem(obs_scene_t *scene, const QJsonObject &args)
@@ -527,15 +538,15 @@ void CreatoraCompanion::registerViewers()
             blog(LOG_WARNING, "[Creatora] Failed to register %s", title);
         }
     };
-    if (features_.contains("Chat")) add("creatora-chat", "Creatora Chat", true);
-    if (features_.contains("Events")) add("creatora-events", "Creatora Events", false);
+    if (!chat_ && features_.contains("Chat")) add("creatora-chat", "Creatora Chat", true);
+    if (!events_ && features_.contains("Events")) add("creatora-events", "Creatora Events", false);
     if (!chat_ && !events_) return;
     viewer_ = new LiveViewer(!chat_.isNull(), !events_.isNull(), this);
     if (chat_) {
         connect(viewer_, &LiveViewer::chatMessage, chat_, &ChatDock::append);
         connect(viewer_, &LiveViewer::badgeReady, chat_, &ChatDock::badgeReady);
         connect(viewer_, &LiveViewer::sent, chat_, &ChatDock::sent);
-        connect(chat_, &ChatDock::sendChat, this, [this](const QString &platform, const QString &text) {
+        connect(chat_, &ChatDock::sendChat, viewer_, [this](const QString &platform, const QString &text) {
             auto *login = platform == "Twitch" ? twitchLogin_ : youtubeLogin_;
             if (!login->canSend()) {
                 chat_->sent("Enable " + platform + " in Settings → Viewer → Chat access.");
@@ -547,7 +558,7 @@ void CreatoraCompanion::registerViewers()
         connect(viewer_, &LiveViewer::moderationError, chat_, [this](const QString &reason) {
             QMessageBox::warning(chat_, "Moderation", reason);
         });
-        connect(chat_, &ChatDock::moderate, this, [this](const QString &platform, const QString &room,
+        connect(chat_, &ChatDock::moderate, viewer_, [this](const QString &platform, const QString &room,
                                                        const QString &id, const QString &author, const QString &action, const QString &reason) {
             auto *login = platform == "Twitch" ? twitchLogin_ : youtubeLogin_;
             if (!login->moderationGranted() || (action == "warn" && !login->canWarn())) {
@@ -556,7 +567,7 @@ void CreatoraCompanion::registerViewers()
             }
             viewer_->moderate(platform, room, id, author, action, reason);
         });
-        connect(chat_, &ChatDock::saveOptions, this, [this](const QJsonObject &options) {
+        connect(chat_, &ChatDock::saveOptions, viewer_, [this](const QJsonObject &options) {
             if (viewerKey_.isEmpty() || !writeProtectedSetting(viewerKey_ + "-Chat", options)) {
                 QMessageBox::warning(chat_, "Chat settings", "Could not save chat settings for this profile.");
                 return;
@@ -578,9 +589,159 @@ void CreatoraCompanion::registerViewers()
     if (events_) connect(viewer_, &LiveViewer::item, events_, &EventDock::append);
 }
 
-void CreatoraCompanion::attachMultistream(MultistreamDock *dock)
+void CreatoraCompanion::registerDocks()
 {
-    multistream_ = dock;
+    auto add = [](auto *dock, const char *id, const char *title) {
+        if (!obs_frontend_add_dock_by_id(id, title, dock)) {
+            delete dock;
+            blog(LOG_WARNING, "[Creatora] Failed to register %s", title);
+            return;
+        }
+        QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, dock, [dock] { dock->shutdown(); });
+    };
+    if (!recording_ && features_.contains("Source Recording")) {
+        recording_ = new SourceRecordingDock;
+        add(recording_.data(), "creatora-source-recording", "Creatora Source Recording");
+    }
+    if (!multistream_ && features_.contains("Multistream")) {
+        multistream_ = new MultistreamDock;
+        add(multistream_.data(), "creatora-multistream-dock", "Creatora Multistream");
+    }
+    if (!viewer_) registerViewers();
+}
+
+void CreatoraCompanion::buildViewerSettings(QWidget *container)
+{
+    auto *layout = container->layout();
+    if (layout->count()) {
+        auto *item = layout->takeAt(0);
+        delete item->widget();
+        delete item;
+    }
+    twitchLogin_ = youtubeLogin_ = nullptr;
+    viewerStatus_ = nullptr;
+    videoId_ = nullptr;
+    if (!features_.contains("Chat") && !features_.contains("Events")) return;
+    auto *page = new QWidget(container);
+    layout->addWidget(page);
+    auto *form = new QFormLayout(page);
+    viewerStatus_ = new QLabel("Checking connected accounts…", page);
+    viewerStatus_->setTextFormat(Qt::PlainText);
+    viewerStatus_->setWordWrap(true);
+    form->addRow(viewerStatus_);
+    auto loginRow = [this, page, form](bool twitch) {
+        auto *login = new ViewerLogin(twitch, features_.contains("Chat"), features_.contains("Events"),
+                                      writeProtectedSetting, page);
+        form->addRow(login);
+        connect(login, &ViewerLogin::changed, this, &CreatoraCompanion::refreshViewer);
+        return login;
+    };
+    twitchLogin_ = loginRow(true);
+    youtubeLogin_ = loginRow(false);
+    videoId_ = new QLineEdit(page);
+    videoId_->setPlaceholderText("Fallback only · sign in for automatic live detection");
+    form->addRow("YouTube live video", videoId_);
+    auto *apply = new QPushButton("Save live link", page);
+    form->addRow(apply);
+    connect(apply, &QPushButton::clicked, this, [this] {
+        if (viewerKey_.isEmpty()) return;
+        const auto video = LiveViewer::youtubeVideoId(videoId_->text());
+        if (!videoId_->text().trimmed().isEmpty() && video.isEmpty()) {
+            QMessageBox::warning(this, "Viewer", "Enter a YouTube live link or 11-character video ID.");
+            return;
+        }
+        const QJsonObject options{{"video", video}};
+        if (!writeProtectedSetting(viewerKey_, options)) {
+            QMessageBox::warning(this, "Viewer", "Could not save encrypted viewer settings.");
+            return;
+        }
+        videoId_->setText(video);
+        viewerOptions_ = options;
+        refreshViewer();
+    });
+}
+
+bool CreatoraCompanion::setFeature(const QString &name, bool enabled, QWidget *viewerPage)
+{
+    if (shuttingDown_) return false;
+    if (name == "Applications" && !applications_->setFeatureEnabled(enabled)) return false;
+    if (!enabled) {
+        if (name == "Multistream" && multistream_) {
+            if (multistream_->busy()) return false;
+            multistream_->shutdown();
+            obs_frontend_remove_dock("creatora-multistream-dock");
+            multistream_ = nullptr;
+        } else if (name == "Source Recording" && recording_) {
+            if (recording_->busy()) return false;
+            recording_->shutdown();
+            obs_frontend_remove_dock("creatora-source-recording");
+            recording_ = nullptr;
+        }
+        features_.remove(name);
+    } else {
+        features_.insert(name);
+    }
+    if (name == "Chat" || name == "Events") {
+        viewerTimer_.stop();
+        delete viewer_;
+        viewer_ = nullptr;
+        viewerKey_.clear();
+        if (!enabled && name == "Chat" && chat_) {
+            obs_frontend_remove_dock("creatora-chat");
+            chat_ = nullptr;
+        }
+        if (!enabled && name == "Events" && events_) {
+            obs_frontend_remove_dock("creatora-events");
+            events_ = nullptr;
+        }
+        buildViewerSettings(viewerPage);
+        registerViewers();
+        if (enabled && (name == "Chat" ? !chat_ : !events_)) {
+            features_.remove(name);
+            delete viewer_;
+            viewer_ = nullptr;
+            buildViewerSettings(viewerPage);
+            registerViewers();
+        }
+        if (viewer_) {
+            refreshViewer();
+            viewerTimer_.start(15000);
+        }
+        return enabled == features_.contains(name);
+    } else if (name == "Multistream" || name == "Source Recording") {
+        if (enabled) registerDocks();
+        if (enabled && (name == "Multistream" ? !multistream_ : !recording_)) {
+            features_.remove(name);
+            return false;
+        }
+        if (name == "Multistream") refreshViewer();
+        if (name == "Source Recording" && enabled) recording_->activateProfile();
+    } else if (name == "Status bar") {
+        updateStatusMetrics();
+    } else if (name == "Allowed files") {
+        if (enabled) fileSyncTimer_.start();
+        else fileSyncTimer_.stop();
+        lastFileHashes_.clear();
+        // The server receives the file inventory in the connection handshake.
+        if (socket_.state() == QAbstractSocket::ConnectedState) socket_.close();
+    } else if (name == "Stream automation") {
+        resetBitrate();
+        if (enabled) {
+            bitrateTimer_.start(1000);
+            if (helloAccepted_) requestAutomationSync();
+        } else {
+            bitrateTimer_.stop();
+            automationSyncTimeout_.stop();
+            automationSaving_ = false;
+            automation_ = {};
+        }
+    } else if (name == "Applications") {
+        applications_->setRemoteConnected(enabled && helloAccepted_ &&
+            grantedPermissions_.contains(QJsonValue(QStringLiteral("application.manage"))));
+        if (enabled) sendApplicationSnapshot();
+        else if (helloAccepted_) socket_.sendTextMessage(QStringLiteral("{\"type\":\"application.snapshot\",\"applications\":[]}"));
+    }
+    return true;
 }
 
 void CreatoraCompanion::refreshViewer()
@@ -662,7 +823,10 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     auto *features = new QWidget(pages);
     addPage(features, "Features");
     auto *choices = new QVBoxLayout(features);
-    auto *hint = new QLabel("Restart OBS after changing features. Open enabled docks from the OBS Docks menu.", features);
+    auto *viewerPage = new QWidget(pages);
+    auto *viewerLayout = new QVBoxLayout(viewerPage);
+    viewerLayout->setContentsMargins(0, 0, 0, 0);
+    auto *hint = new QLabel("Changes apply immediately. Open enabled docks from the OBS Docks menu.", features);
     hint->setWordWrap(true);
     choices->addWidget(hint);
     auto config = companionSettings();
@@ -679,11 +843,26 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
             features_.insert(name);
             box->setChecked(true);
         }
-        connect(box, &QCheckBox::toggled, this, [key](bool checked) {
+        connect(box, &QCheckBox::toggled, this, [this, key, box, name, sidebar, viewerPage](bool checked) {
+            if (!setFeature(name, checked, viewerPage)) {
+                const QSignalBlocker block(box);
+                box->setChecked(!checked);
+                QMessageBox::warning(this, name, checked ? "OBS could not register this dock."
+                    : "Wait for active work to finish before disabling this feature.");
+                return;
+            }
+            for (int i = 0; i < sidebar->count(); ++i) {
+                auto *item = sidebar->item(i);
+                if (item->text() == name) item->setHidden(!checked);
+                if (item->text() == "Viewer")
+                    item->setHidden(!features_.contains("Chat") && !features_.contains("Events"));
+            }
             if (auto settings = companionSettings()) settings->setValue(key, checked);
         });
     }
     choices->addStretch();
+    auto *updates = new QWidget(pages);
+    auto *updateLayout = new QVBoxLayout(updates);
     auto *updateRow = new QHBoxLayout;
     updateInfo_ = new QLabel(QString("Version %1").arg(QStringLiteral(CREATORA_PLUGIN_VERSION)), this);
     updateInfo_->setWordWrap(true);
@@ -692,7 +871,74 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     auto *checkUpdatesButton = new QPushButton("Check updates", this);
     updateRow->addWidget(updateInfo_, 1);
     updateRow->addWidget(checkUpdatesButton);
-    generalLayout->addLayout(updateRow);
+    updateLayout->addLayout(updateRow);
+    const auto obsVersion = QString::fromUtf8(obs_get_version_string());
+    updateTarget_ = CompanionUpdate::target(obsVersion, QString::fromLatin1(qVersion()));
+    auto *runtime = new QLabel(QString("OBS %1 · Qt %2 · %3").arg(obsVersion, qVersion(),
+        updateTarget_.isEmpty() ? "No compatible Windows package" : "Package for OBS " + updateTarget_), updates);
+    runtime->setWordWrap(true);
+    updateLayout->addWidget(runtime);
+    auto option = [this, updates, updateLayout, &config](const QString &id, const QString &text, bool fallback) {
+        auto *box = new QCheckBox(text, updates);
+        const auto key = "updates/" + id;
+        box->setChecked(config ? config->value(key, fallback).toBool() : fallback);
+        connect(box, &QCheckBox::toggled, this, [key](bool checked) {
+            if (auto settings = companionSettings()) settings->setValue(key, checked);
+        });
+        updateLayout->addWidget(box);
+        return box;
+    };
+    autoCheck_ = option("check", "Check for updates at startup", true);
+    autoDownload_ = option("download", "Download compatible signed updates automatically", true);
+    autoInstall_ = option("install", "Install downloaded updates when OBS closes", true);
+    testUpdates_ = option("test", "Include experimental releases", QStringLiteral(CREATORA_RELEASE_CHANNEL) == "test");
+    notifyUpdates_ = option("notify", "Notify me after installation", true);
+    download_ = new QPushButton("Download update", updates);
+    restart_ = new QPushButton("Restart OBS and update", updates);
+    download_->hide();
+    restart_->hide();
+    updateLayout->addWidget(download_);
+    updateLayout->addWidget(restart_);
+    updateLayout->addStretch();
+    if (auto *receipt = creatoraModuleConfigPath("update-result.txt")) {
+        updateReceipt_ = QString::fromUtf8(receipt);
+        bfree(receipt);
+        QFile result(updateReceipt_);
+        if (result.open(QIODevice::ReadOnly)) {
+            const auto message = QString::fromUtf8(result.read(512));
+            result.close();
+            if (notifyUpdates_->isChecked() || !message.startsWith("Installed")) {
+                auto *notice = new QLabel(message, updates);
+                notice->setTextFormat(Qt::PlainText);
+                notice->setWordWrap(true);
+                updateLayout->insertWidget(0, notice);
+                auto *banner = new QLabel(message, this);
+                banner->setTextFormat(Qt::PlainText);
+                banner->setWordWrap(true);
+                layout->addWidget(banner);
+                QTimer::singleShot(15000, banner, &QObject::deleteLater);
+            }
+            result.remove();
+        }
+    }
+    connect(download_, &QPushButton::clicked, this, &CreatoraCompanion::downloadUpdate);
+    connect(testUpdates_, &QCheckBox::toggled, this, [this] {
+        updateReady_ = false;
+        restart_->hide();
+        checkForUpdates();
+    });
+    connect(restart_, &QPushButton::clicked, this, [this] {
+        if (!updateReady_ || shuttingDown_) return;
+        if (obs_frontend_streaming_active() || obs_frontend_recording_active() || obs_frontend_replay_buffer_active() ||
+            obs_frontend_virtualcam_active() || (recording_ && recording_->busy()) || (multistream_ && multistream_->busy())) {
+            QMessageBox::information(this, "Update", "Stop active outputs and finish processing recordings first.");
+            return;
+        }
+        auto *window = static_cast<QWidget *>(obs_frontend_get_main_window());
+        restartRequested_ = true;
+        const QPointer<CreatoraCompanion> guard(this);
+        if ((!window || !window->close()) && guard) restartRequested_ = false;
+    });
     connect(checkUpdatesButton, &QPushButton::clicked, this, &CreatoraCompanion::checkForUpdates);
 
     urlInput_ = new QLineEdit(this);
@@ -754,7 +1000,7 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     applications_ = new CompanionApplications(pages);
     // Stop the worker before loading saved programs, so disabled profiles
     // are preserved without scanning or closing any applications.
-    if (!features_.contains("Applications")) applications_->shutdown();
+    applications_->setFeatureEnabled(features_.contains("Applications"));
     addPage(applications_, "Applications");
     auto *statusMetrics = new QWidget(pages);
     auto *metricsLayout = new QVBoxLayout(statusMetrics);
@@ -776,46 +1022,11 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     addPage(statusMetrics, "Status bar");
     for (int i = 2; i < sidebar->count(); ++i)
         sidebar->item(i)->setHidden(!features_.contains(sidebar->item(i)->text()));
-    if (features_.contains("Chat") || features_.contains("Events")) {
-        auto *page = new QWidget(pages);
-        addPage(page, "Viewer");
-        auto *form = new QFormLayout(page);
-        viewerStatus_ = new QLabel("Checking connected accounts…", page);
-        viewerStatus_->setTextFormat(Qt::PlainText);
-        viewerStatus_->setWordWrap(true);
-        form->addRow(viewerStatus_);
-        auto loginRow = [this, page, form](bool twitch) {
-            auto *login = new ViewerLogin(twitch, features_.contains("Chat"), features_.contains("Events"),
-                                          writeProtectedSetting, page);
-            form->addRow(login);
-            connect(login, &ViewerLogin::changed, this, &CreatoraCompanion::refreshViewer);
-            return login;
-        };
-        twitchLogin_ = loginRow(true);
-        youtubeLogin_ = loginRow(false);
-        videoId_ = new QLineEdit(page);
-        videoId_->setPlaceholderText("Fallback only · sign in for automatic live detection");
-        form->addRow("YouTube live video", videoId_);
-        auto *apply = new QPushButton("Save live link", page);
-        form->addRow(apply);
-        connect(apply, &QPushButton::clicked, this, [this] {
-            if (viewerKey_.isEmpty()) return;
-            const auto video = LiveViewer::youtubeVideoId(videoId_->text());
-            if (!videoId_->text().trimmed().isEmpty() && video.isEmpty()) {
-                QMessageBox::warning(this, "Viewer", "Enter a YouTube live link or 11-character video ID.");
-                return;
-            }
-            const QJsonObject options{{"video", video}};
-            if (!writeProtectedSetting(viewerKey_, options)) {
-                QMessageBox::warning(this, "Viewer", "Could not save encrypted viewer settings.");
-                return;
-            }
-            videoId_->setText(video);
-            viewerOptions_ = options;
-            refreshViewer();
-        });
-        connect(&viewerTimer_, &QTimer::timeout, this, &CreatoraCompanion::refreshViewer);
-    }
+    addPage(updates, "Updates");
+    const auto viewerIndex = addPage(viewerPage, "Viewer");
+    sidebar->item(viewerIndex)->setHidden(!features_.contains("Chat") && !features_.contains("Events"));
+    buildViewerSettings(viewerPage);
+    connect(&viewerTimer_, &QTimer::timeout, this, &CreatoraCompanion::refreshViewer);
     statusMetricsTimer_.setInterval(1000);
     connect(&statusMetricsTimer_, &QTimer::timeout, this, &CreatoraCompanion::updateStatusMetrics);
     connect(applications_, &CompanionApplications::settingsChanged, this, &CreatoraCompanion::saveSettings);
@@ -1056,7 +1267,7 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
             socket_.sendTextMessage(QStringLiteral("{\"type\":\"pong\"}"));
     });
     connect(&controlSnapshotTimer_, &QTimer::timeout, this, &CreatoraCompanion::sendControlSnapshot);
-    QTimer::singleShot(5000, this, &CreatoraCompanion::checkForUpdates);
+    QTimer::singleShot(5000, this, [this] { if (autoCheck_->isChecked() && !updateCheck_) checkForUpdates(); });
     loadSettings();
 }
 
@@ -1066,6 +1277,7 @@ void CreatoraCompanion::shutdown()
 {
     if (shuttingDown_) return;
     shuttingDown_ = true;
+    installOnExit();
     viewerTimer_.stop();
     if (twitchLogin_) twitchLogin_->load({}, {});
     if (youtubeLogin_) youtubeLogin_->load({}, {});
@@ -2297,7 +2509,7 @@ void CreatoraCompanion::sendAllowedFileValues()
         }
         QMetaObject::invokeMethod(this, [this, session, updates] {
             fileReadPending_ = false;
-            if (shuttingDown_ || session != fileSession_ || !helloAccepted_ ||
+            if (shuttingDown_ || !features_.contains("Allowed files") || session != fileSession_ || !helloAccepted_ ||
                 socket_.state() != QAbstractSocket::ConnectedState) return;
             for (auto update = updates.cbegin(); update != updates.cend(); ++update) {
                 socket_.sendTextMessage(update.value().second);
@@ -2733,6 +2945,10 @@ void CreatoraCompanion::forgetSecrets()
 
 void CreatoraCompanion::checkForUpdates()
 {
+    if (shuttingDown_ || downloadProcess_ || updateReady_) return;
+    const auto requestId = ++updateCheck_;
+    updateTag_.clear();
+    download_->hide();
     const QString repository = QStringLiteral(CREATORA_RELEASE_REPOSITORY);
     static const QRegularExpression validRepo("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$");
     if (!validRepo.match(repository).hasMatch()) {
@@ -2741,10 +2957,7 @@ void CreatoraCompanion::checkForUpdates()
         return;
     }
 
-    // The release channel is compiled from the pushed t/v tag. Stable builds
-    // never suggest prereleases; test builds may upgrade to a newer prerelease
-    // or stable release (including a stable release of the same version).
-    const bool testChannel = QStringLiteral(CREATORA_RELEASE_CHANNEL) == QLatin1String("test");
+    const bool testChannel = testUpdates_->isChecked();
     const QString endpoint = testChannel ? "/releases?per_page=30" : "/releases/latest";
     const QUrl url("https://api.github.com/repos/" + repository + endpoint);
     QNetworkRequest request(url);
@@ -2754,7 +2967,8 @@ void CreatoraCompanion::checkForUpdates()
     updateInfo_->setText(QString("Version %1 — checking %2 releases…")
                              .arg(QStringLiteral(CREATORA_PLUGIN_VERSION),
                                   testChannel ? "test and stable" : "stable"));
-    socket_.request(request, {}, 10000, 1024 * 1024, [this, repository, testChannel](const CompanionResponse &reply) {
+    socket_.request(request, {}, 10000, 4 * 1024 * 1024, [this, repository, testChannel, requestId](const CompanionResponse &reply) {
+        if (shuttingDown_ || requestId != updateCheck_) return;
         const int httpStatus = reply.status;
         const auto networkError = reply.networkError;
         if (networkError != QNetworkReply::NoError || httpStatus != 200 || reply.tooLarge) {
@@ -2791,7 +3005,8 @@ void CreatoraCompanion::checkForUpdates()
             releases.append(document.object());
         }
 
-        static const QRegularExpression validTag("^[vt]([0-9]+[.][0-9]+[.][0-9]+)$");
+        static const QRegularExpression validTag("^[vt]([0-9]{2}[.](?:0[1-9]|1[0-2])[.][1-9][0-9]{0,8})$");
+        QJsonArray bestAssets;
         const QVersionNumber current = QVersionNumber::fromString(QStringLiteral(CREATORA_PLUGIN_VERSION));
         QVersionNumber best;
         QString bestTag;
@@ -2808,12 +3023,13 @@ void CreatoraCompanion::checkForUpdates()
             if (release.value("prerelease").toBool() == stable) continue;
             const QString versionText = match.captured(1);
             const QVersionNumber candidate = QVersionNumber::fromString(versionText);
-            if (candidate.isNull() || candidate.toString() != versionText) continue;
+            if (candidate.segmentCount() != 3) continue;
             const int comparison = QVersionNumber::compare(candidate, best);
             if (bestTag.isEmpty() || comparison > 0 ||
                 (comparison == 0 && stable && !bestIsStable)) {
                 best = candidate;
                 bestTag = tag;
+                bestAssets = release.value("assets").toArray();
                 bestIsStable = stable;
             }
         }
@@ -2823,13 +3039,23 @@ void CreatoraCompanion::checkForUpdates()
                                      .arg(QStringLiteral(CREATORA_PLUGIN_VERSION)));
         } else {
             const int comparison = QVersionNumber::compare(best, current);
-            const bool stablePromotion = testChannel && bestIsStable && comparison == 0;
+            const bool stablePromotion = QStringLiteral(CREATORA_RELEASE_CHANNEL) == "test" && bestIsStable && comparison == 0;
             if (comparison > 0 || stablePromotion) {
                 const QString releaseUrl = "https://github.com/" + repository + "/releases/tag/" +
                                            QString::fromUtf8(QUrl::toPercentEncoding(bestTag));
-                updateInfo_->setText(QString("Version %1 — <a href=\"%2\">Update %3 available</a> (restart OBS after installation)")
-                                         .arg(QStringLiteral(CREATORA_PLUGIN_VERSION),
-                                              releaseUrl.toHtmlEscaped(), bestTag.toHtmlEscaped()));
+                const auto link = QString("Version %1 — <a href=\"%2\">View %3 release notes</a>")
+                    .arg(QStringLiteral(CREATORA_PLUGIN_VERSION), releaseUrl.toHtmlEscaped(), bestTag.toHtmlEscaped());
+                if (updateTarget_.isEmpty()) {
+                    updateInfo_->setText(link + "<br>No matching OBS and Qt build. Automatic installation skipped.");
+                } else if (QStringLiteral(CREATORA_UPDATE_MODULUS).isEmpty() ||
+                           !CompanionUpdate::signedPackage(bestAssets, bestTag, updateTarget_)) {
+                    updateInfo_->setText(link + "<br>Manual install only. A trusted signed package is unavailable.");
+                } else {
+                    updateInfo_->setText(link);
+                    updateTag_ = bestTag;
+                    download_->show();
+                    if (autoDownload_->isChecked()) downloadUpdate();
+                }
             } else {
                 updateInfo_->setText(QString("Version %1 — up to date (%2 channel)")
                                          .arg(QStringLiteral(CREATORA_PLUGIN_VERSION),
@@ -2837,4 +3063,84 @@ void CreatoraCompanion::checkForUpdates()
             }
         }
     });
+}
+
+void CreatoraCompanion::downloadUpdate()
+{
+#ifdef Q_OS_WIN
+    if (downloadProcess_ || updateTag_.isEmpty() || updateReady_ || shuttingDown_) return;
+    auto digest = [](const QString &path) {
+        QFile file(path);
+        QCryptographicHash sha(QCryptographicHash::Sha256);
+        if (!file.open(QIODevice::ReadOnly) || !sha.addData(&file)) return QString{};
+        return QString::fromLatin1(sha.result().toHex());
+    };
+    const auto plugin = creatoraPluginPath();
+    const auto obs = QCoreApplication::applicationFilePath();
+    const auto pluginHash = digest(plugin);
+    const auto obsHash = digest(obs);
+    updateStage_ = std::make_unique<QTemporaryDir>(QDir::temp().filePath("creatora-update-XXXXXX"));
+    const auto script = updateStage_->filePath("apply-update.ps1");
+    if (pluginHash.isEmpty() || obsHash.isEmpty() || updateReceipt_.isEmpty() || !updateStage_->isValid() ||
+        !QFile::copy(":/creatora/scripts/apply-update.ps1", script) ||
+        !QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner)) {
+        updateInfo_->setText("Could not prepare the update. Check local file permissions.");
+        return;
+    }
+    wchar_t systemDir[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(systemDir, MAX_PATH);
+    if (!length || length >= MAX_PATH) return;
+    updateProgram_ = QString::fromWCharArray(systemDir) + "/WindowsPowerShell/v1.0/powershell.exe";
+    updateArgs_ = {"-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-File", script,
+                   "-Repository", QStringLiteral(CREATORA_RELEASE_REPOSITORY), "-Tag", updateTag_,
+                   "-Target", updateTarget_, "-Modulus", QStringLiteral(CREATORA_UPDATE_MODULUS),
+                   "-Plugin", plugin, "-OriginalHash", pluginHash, "-Obs", obs, "-ObsHash", obsHash,
+                   "-ParentId", QString::number(QCoreApplication::applicationPid()), "-Receipt", updateReceipt_};
+    auto *process = new QProcess(this);
+    downloadProcess_ = process;
+    testUpdates_->setEnabled(false);
+    download_->hide();
+    updateInfo_->setText(QString("Downloading and verifying %1 for OBS %2…").arg(updateTag_, updateTarget_));
+    auto finish = [this, process](bool ok) {
+        if (downloadProcess_ != process) return;
+        downloadProcess_ = nullptr;
+        process->deleteLater();
+        if (shuttingDown_) return;
+        testUpdates_->setEnabled(true);
+        updateReady_ = ok;
+        restart_->setVisible(ok);
+        download_->setVisible(!ok);
+        if (ok) {
+            updateInfo_->setText(QString("Verified %1 for OBS %2. Restart now or enable installation on exit.")
+                                 .arg(updateTag_, updateTarget_));
+        } else {
+            updateInfo_->setText("Download or verification failed. No files were installed. Check the release and PowerShell policy.");
+        }
+    };
+    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) finish(false);
+    });
+    connect(process, &QProcess::finished, this, [finish](int code, QProcess::ExitStatus status) {
+        finish(code == 0 && status == QProcess::NormalExit);
+    });
+    process->start(updateProgram_, updateArgs_ + QStringList{"-Mode", "Download"});
+#endif
+}
+
+void CreatoraCompanion::installOnExit()
+{
+#ifdef Q_OS_WIN
+    if (downloadProcess_) {
+        auto *process = downloadProcess_;
+        process->kill();
+        process->waitForFinished();
+    }
+    if (!updateReady_ || (!restartRequested_ && !autoInstall_->isChecked())) return;
+    if (QProcess::startDetached(updateProgram_, updateArgs_ +
+            QStringList{"-Mode", restartRequested_ ? "Restart" : "Install"}, QDir::tempPath())) {
+        updateStage_->setAutoRemove(false);
+    } else {
+        blog(LOG_WARNING, "[Creatora] Failed to start update helper");
+    }
+#endif
 }

@@ -138,6 +138,13 @@ target_link_libraries(creatora-obs-companion PRIVATE
   Qt6::Core Qt6::Widgets Qt6::Network Qt6::WebSockets
 )
 if(WIN32)
+  qt_add_resources(creatora-obs-companion "update_helper" PREFIX "/creatora" FILES scripts/apply-update.ps1)
+  if(DEFINED ENV{CREATORA_UPDATE_MODULUS} AND NOT "$ENV{CREATORA_UPDATE_MODULUS}" STREQUAL "")
+    if(NOT "$ENV{CREATORA_UPDATE_MODULUS}" MATCHES "^[A-Za-z0-9+/]+=*$")
+      message(FATAL_ERROR "Invalid signing public modulus")
+    endif()
+    target_compile_definitions(creatora-obs-companion PRIVATE CREATORA_UPDATE_MODULUS="$ENV{CREATORA_UPDATE_MODULUS}")
+  endif()
   target_link_libraries(creatora-obs-companion PRIVATE Crypt32)
 endif()
 set_target_properties(creatora-obs-companion PROPERTIES
@@ -149,6 +156,9 @@ install(TARGETS creatora-obs-companion
   RUNTIME DESTINATION "obs-plugins/64bit")
 
 if(WIN32)
+  add_executable(update-target-test EXCLUDE_FROM_ALL tests/update-target.cpp)
+  target_include_directories(update-target-test PRIVATE src)
+  target_link_libraries(update-target-test PRIVATE Qt6::Core)
   add_executable(recording-smoke EXCLUDE_FROM_ALL tests/recording-smoke.cpp src/recording-session.cpp
     src/recording-splitter.cpp src/filmcraft-project.cpp src/recording-timeline.cpp)
   target_include_directories(recording-smoke PRIVATE src)

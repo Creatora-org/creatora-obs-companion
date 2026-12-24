@@ -411,7 +411,7 @@ void CompanionApplications::startup(QWidget *mainWindow)
 {
     if (mainWindow) startupParent_ = mainWindow;
     startupReady_ = true;
-    if (!loaded_ || started_ || stopping_) return;
+    if (!enabled_ || !loaded_ || started_ || stopping_) return;
     started_ = true;
     QStringList ids;
     for (const auto &value : programs_) {
@@ -436,6 +436,20 @@ void CompanionApplications::startup(QWidget *mainWindow)
     confirmation->show();
 }
 
+bool CompanionApplications::setFeatureEnabled(bool enabled)
+{
+    if (!enabled && !busy_.isEmpty()) return false;
+    enabled_ = enabled;
+    if (enabled) {
+        poll_.start(4000);
+        refresh();
+    } else {
+        poll_.stop();
+        setRemoteConnected(false);
+    }
+    return true;
+}
+
 void CompanionApplications::shutdown()
 {
     if (stopping_) return;
@@ -443,7 +457,7 @@ void CompanionApplications::shutdown()
     setRemoteConnected(false);
     poll_.stop();
     thread_.requestInterruption();
-    QMetaObject::invokeMethod(worker_, [worker = worker_, programs = programs_] {
+    QMetaObject::invokeMethod(worker_, [worker = worker_, programs = enabled_ ? programs_ : QJsonArray{}] {
         worker->closeWithObs(programs);
         QThread::currentThread()->quit();
     }, Qt::QueuedConnection);
@@ -553,7 +567,7 @@ QJsonArray CompanionApplications::snapshot() const
 
 void CompanionApplications::refresh()
 {
-    if (!loaded_ || stopping_ || scanning_) return;
+    if (!enabled_ || !loaded_ || stopping_ || scanning_) return;
     if (programs_.isEmpty()) { emit snapshotChanged(); return; }
     scanning_ = true;
     QMetaObject::invokeMethod(worker_, [this, programs = programs_] {
@@ -577,7 +591,7 @@ void CompanionApplications::run(const QString &id, const QString &action, bool r
                                 const std::function<void(QString)> &done)
 {
     const auto app = program(id);
-    if (stopping_ || app.isEmpty() || (remote && (!remoteLease_ || !app.value("remote").toBool())) || busy_.contains(id)) {
+    if (!enabled_ || stopping_ || app.isEmpty() || (remote && (!remoteLease_ || !app.value("remote").toBool())) || busy_.contains(id)) {
         if (done) done(busy_.contains(id) ? "application_busy" : "application_not_allowed");
         return;
     }

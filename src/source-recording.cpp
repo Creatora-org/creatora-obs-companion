@@ -515,6 +515,13 @@ void SourceRecordingDock::convert(const QString &path)
     remux->start();
 }
 
+void SourceRecordingDock::activateProfile()
+{
+    if (profiles.isEmpty()) profiles.insert("Default", defaultProfile());
+    loadKeys();
+    refresh();
+}
+
 void SourceRecordingDock::loadKeys()
 {
     auto *config = obs_frontend_get_profile_config();
@@ -555,9 +562,7 @@ void SourceRecordingDock::eventCallback(obs_frontend_event event, void *data)
     QMetaObject::invokeMethod(dock, [dock, event] {
         if (dock->closed) return;
         if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING || event == OBS_FRONTEND_EVENT_PROFILE_CHANGED) {
-            if (dock->profiles.isEmpty()) dock->profiles.insert("Default", defaultProfile());
-            dock->loadKeys();
-            dock->refresh();
+            dock->activateProfile();
         } else if (event == OBS_FRONTEND_EVENT_STREAMING_STARTED && dock->profile()["follow"].toBool() &&
                    obs_frontend_streaming_active()) {
             dock->start(true);

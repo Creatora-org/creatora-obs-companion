@@ -1,6 +1,4 @@
 #include "companion.hpp"
-#include "multistream.hpp"
-#include "source-recording.hpp"
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <QApplication>
@@ -20,10 +18,14 @@ char *creatoraModuleConfigPath(const char *file)
     return obs_module_get_config_path(obs_current_module(), file);
 }
 
+QString creatoraPluginPath()
+{
+    return QString::fromUtf8(obs_get_module_binary_path(obs_current_module()));
+}
+
 // OBS owns the dock widget after obs_frontend_add_dock_by_id().
 // QPointer becomes null when OBS destroys the widget during shutdown.
 static QPointer<CreatoraCompanion> companion;
-static QPointer<MultistreamDock> multistream;
 
 bool obs_module_load(void)
 {
@@ -47,27 +49,7 @@ bool obs_module_load(void)
                      companion.data(), [] {
                          if (companion) companion->shutdown();
                      });
-    companion->registerViewers();
-    if (companion->sourceRecordingEnabled()) {
-        auto *dock = new SourceRecordingDock;
-        if (!obs_frontend_add_dock_by_id("creatora-source-recording", "Creatora Source Recording", dock)) {
-            delete dock;
-            blog(LOG_WARNING, "[Creatora] Failed to register the Source Recording dock");
-        } else {
-            QObject::connect(QApplication::instance(), &QCoreApplication::aboutToQuit,
-                             dock, &SourceRecordingDock::shutdown);
-        }
-    }
-    if (!companion->multistreamEnabled()) return true;
-    multistream = new MultistreamDock;
-    if (!obs_frontend_add_dock_by_id("creatora-multistream-dock", "Creatora Multistream", multistream)) {
-        delete multistream;
-        blog(LOG_WARNING, "[Creatora] Failed to register the Multistream dock");
-    } else {
-        companion->attachMultistream(multistream.data());
-        QObject::connect(QApplication::instance(), &QCoreApplication::aboutToQuit,
-                         multistream.data(), [] { if (multistream) multistream->shutdown(); });
-    }
+    companion->registerDocks();
     blog(LOG_INFO, "[Creatora] Companion loaded (manual connection default)");
     return true;
 }
@@ -79,5 +61,4 @@ void obs_module_unload(void)
     // window which may already have been destroyed (shutdown crash).
     // OBS owns and destroys the dock widget with its main window.
     companion = nullptr;
-    multistream = nullptr;
 }

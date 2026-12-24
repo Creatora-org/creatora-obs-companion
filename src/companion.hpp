@@ -31,6 +31,9 @@ class CompanionApplications;
 class LiveViewer;
 class ViewerLogin;
 class MultistreamDock;
+class SourceRecordingDock;
+class QTemporaryDir;
+class QProcess;
 
 class CreatoraCompanion final : public QWidget {
     Q_OBJECT
@@ -38,11 +41,12 @@ public:
     explicit CreatoraCompanion(QWidget *parent = nullptr);
     ~CreatoraCompanion() override;
     void shutdown();
-    bool multistreamEnabled() const { return features_.contains("Multistream"); }
-    bool sourceRecordingEnabled() const { return features_.contains("Source Recording"); }
-    void registerViewers();
-    void attachMultistream(MultistreamDock *dock);
+    void registerDocks();
 private:
+    QPointer<SourceRecordingDock> recording_;
+    void registerViewers();
+    void buildViewerSettings(QWidget *page);
+    bool setFeature(const QString &name, bool enabled, QWidget *viewerPage);
     QSet<QString> features_;
     LiveViewer *viewer_ = nullptr;
     QTimer viewerTimer_;
@@ -145,6 +149,16 @@ private:
     void persistAutomation();
     static void frontendEvent(enum obs_frontend_event event, void *data);
     void checkForUpdates();
+    void downloadUpdate();
+    void installOnExit();
+    QCheckBox *autoCheck_, *autoDownload_, *autoInstall_, *testUpdates_, *notifyUpdates_;
+    QPushButton *download_, *restart_;
+    QProcess *downloadProcess_ = nullptr;
+    std::unique_ptr<QTemporaryDir> updateStage_;
+    QString updateTag_, updateTarget_, updateReceipt_, updateProgram_;
+    QStringList updateArgs_;
+    bool updateReady_ = false, restartRequested_ = false;
+    quint64 updateCheck_ = 0;
     void startPairing();
     void pollPairing();
     void connectNow();

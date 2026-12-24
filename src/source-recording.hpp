@@ -19,6 +19,8 @@ public:
     SourceRecordingDock();
     ~SourceRecordingDock() override;
     void shutdown();
+    void activateProfile();
+    bool busy() const { return session || remux || splitter.busy() || editing; }
 
 private:
     std::unique_ptr<QSettings> settings;

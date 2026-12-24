@@ -125,6 +125,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'OBS development library build failed' }
 
       - name: Build companion
+        env:
+          CREATORA_UPDATE_MODULUS: ${{ vars.CREATORA_UPDATE_MODULUS }}
         shell: pwsh
         working-directory: companion
         run: |
@@ -136,6 +138,19 @@ jobs:
             -Version '${{ steps.version.outputs.version }}' `
             -ReleaseChannel '${{ steps.version.outputs.channel }}' `
             -SkipLegacyPackage -Clean
+
+      - name: Test update routing and offline installation
+        shell: pwsh
+        working-directory: companion
+        run: |
+          $build = 'build-obs${{ matrix.obs_major }}'
+          cmake --build $build --config Release --target update-target-test
+          if ($LASTEXITCODE) { throw 'Update test build failed' }
+          $env:PATH = "$env:QT_ROOT_DIR/bin;$env:PATH"
+          & "$build/Release/update-target-test.exe"
+          if ($LASTEXITCODE) { throw 'Update routing failed' }
+          powershell.exe -NoProfile -NonInteractive -File tests/update-helper.ps1
+          if ($LASTEXITCODE) { throw 'Update helper failed' }
 
       - name: Package distribution and SHA-256
         shell: pwsh
@@ -194,12 +209,29 @@ jobs:
           pattern: creatora-obs-companion-obs*-windows-x64
           merge-multiple: true
           path: dist
+      - name: Sign release identifiers and checksums
+        env:
+          SIGNING_KEY: ${{ secrets.CREATORA_UPDATE_PRIVATE_KEY }}
+          MODULUS: ${{ vars.CREATORA_UPDATE_MODULUS }}
+        run: |
+          set -euo pipefail
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 6
+          if [[ -z "$SIGNING_KEY" && -z "$MODULUS" ]]; then
+            echo "::warning::No update signing key configured. Manual install only."
+            exit 0
+          fi
+          actual=$(openssl rsa -in <(printf '%s\n' "$SIGNING_KEY") -noout -modulus | cut -d= -f2 | xxd -r -p | base64 -w0)
+          test -n "$MODULUS" && test "$actual" = "$MODULUS" || exit 1
+          for file in dist/*.zip; do
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            printf '%s\n%s\n%s' "$GITHUB_REF_NAME" "${file##*/}" "$digest" |
+              openssl dgst -sha256 -sign <(printf '%s\n' "$SIGNING_KEY") -out "$file.sig"
+          done
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 6
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release download "$GITHUB_REF_NAME" --dir dist --clobber
             exit 0

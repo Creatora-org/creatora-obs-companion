@@ -8,6 +8,7 @@ public:
     MultistreamDock();
     ~MultistreamDock() override;
     void shutdown();
+    bool busy() const;
     struct YouTubeTarget {
         QByteArray keyDigest;
         QString videoId;

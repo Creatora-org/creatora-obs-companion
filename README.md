@@ -1,4 +1,4 @@
-> **CI / releases / update notices:** See [RELEASING.md](RELEASING.md). GitHub tags publish versioned Windows x64 ZIPs via a preconfigured OBS 33 Windows runner; the OBS dock checks public GitHub Releases for newer versions (manual install only).
+> **Updates** — See [RELEASING.md](RELEASING.md) for Windows release targets, signing and automatic installation.
 
 # Creatora OBS Companion — OBS Studio 32 and 33 (Windows x64)
 
@@ -14,7 +14,9 @@ Open **Creatora Companion → Settings → Status bar** to choose which metrics 
 
 ## Optional features
 
-Open **Creatora Companion → Settings → Features**, select the features you want and restart OBS. New installations start with Connection and Features. Open enabled Chat, Events and Multistream panels from the OBS **Docks** menu.
+Open **Creatora Companion → Settings → Features** to enable or disable modules while OBS is running. Open enabled panels from the OBS **Docks** menu. Stop active destinations and finish recordings, splits and remuxes before disabling those features. Changing Allowed files briefly reconnects Companion to refresh the server inventory.
+
+**Settings → Updates** shows the running OBS and Qt versions and the selected Windows package. Signed updates can download in the background and install when OBS exits. Use **Restart OBS and update** when all outputs are idle. If no trusted matching package is available, check the linked release notes for manual installation. The existing plugin stays in place.
 
 ### Chat and Events
 
@@ -46,7 +48,7 @@ For public chat, enter the broadcast URL under **YouTube live video** in the Mul
 
 ## Source Recording
 
-Enable **Settings → Features → Source Recording**, restart OBS and open **Docks → Creatora Source Recording**. The module works locally without pairing. The default profile records Program and OBS audio track 1 to the Videos folder. Open **Settings** to choose an existing folder. Enter a new profile name to save a copy.
+Enable **Settings → Features → Source Recording** and open **Docks → Creatora Source Recording**. The module works locally without pairing. The default profile records Program and OBS audio track 1 to the Videos folder. Open **Settings** to choose an existing folder. Enter a new profile name to save a copy.
 
 - Add up to ten video tracks from Program, scenes and individual video sources. Drag to reorder. Each track uses its own encoder. Choose an installed AV1, HEVC or H.264 encoder, bitrate target, output height and frame rate divisor. Hardware capacity can be lower than the OBS limit. Test the profile alongside your stream before a production recording.
 - Under **Video tracks**, check each source or scene that should record black frames while hidden on Program. Unchecked tracks keep recording. New tracks start unchecked. Existing tracks inherit the old profile setting until you save individual choices. Program and audio continue normally. Checked tracks use variable bitrate when supported. Preview alone does not count as visible. Sources covered by another layer or made transparent by a filter can still count as visible.

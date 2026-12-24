@@ -54,6 +54,24 @@ compatibility variants based only on CMake compile success.
 ## In-app update channels
 
 - Test builds from `tYY.MM.V` tags compile with `CREATORA_RELEASE_CHANNEL=test`. The companion checks the GitHub Releases list and considers both official `tYY.MM.V` prereleases and `vYY.MM.V` stable releases. It selects the highest calendar version and prefers a stable release when both channels have the same version. A test build can therefore upgrade to the stable release of its own version.
-- Stable builds from `vYY.MM.V` tags compile with `CREATORA_RELEASE_CHANNEL=stable`. They continue to query `/releases/latest` and never advertise prereleases.
+- Stable builds from `vYY.MM.V` tags default to `/releases/latest`. Users can opt into test releases in Settings → Updates and switch back without a downgrade.
 - Non-tag/manual builds default to stable update checks. Local builds can opt in using `./scripts/build-obs33.ps1 -ReleaseChannel test` (with the usual OBS SDK arguments).
 - No update is shown when the selected release is older than the running build or is the same test version. Both channels preserve manual installation.
+
+## Windows update signing
+
+The first trusted build needs a manual installation. Configure the GitHub Actions secret `CREATORA_UPDATE_PRIVATE_KEY` with a dedicated RSA PEM private key (3072 bits or larger, exponent 65537) and the Actions variable `CREATORA_UPDATE_MODULUS` with the Base64 big-endian public modulus. Only the public modulus goes into Windows builds. Protect release tags and restrict signing credentials to trusted workflows. Never commit the private key. Changing this key requires another manual bootstrap.
+
+For an existing public key, derive the variable with `openssl rsa -pubin -in public.pem -noout -modulus | cut -d= -f2 | xxd -r -p | openssl base64 -A`. When neither setting exists, releases remain manual. A partial or mismatched configuration fails publication.
+
+CI signs the tag, ZIP filename and lowercase SHA-256 digest separated by LF with no trailing newline. Each archive needs both `.sha256` and `.sig` assets. The updater verifies these before offering a restart and again before installation.
+
+| Running OBS | Qt runtime | Windows x64 package |
+|---|---|---|
+| 32.1.2 | 6.8.x | 32.1.2 |
+| 32.2.x | 6.11.x | 32.2.2 |
+| 33.x | 6.11.x | 33.0.1 |
+
+These are selection rules. Test each runtime before release. Previews, unknown combinations and unsigned releases require manual review. Windows PowerShell must permit local scripts and the user must have write access. The helper waits for OBS to exit, checks that the OBS executable and plugin have not changed, then replaces files with adjacent backups. If replacement fails, it attempts to restore the previous files. OBS 32 shares dependencies with other plugins, so different dependency files require manual installation. A successful replacement leaves `.bak` files for recovery. The result appears on the next launch.
+
+For offline tests, build and run `update-target-test` and run `powershell.exe -NoProfile -File tests/update-helper.ps1`. The latter uses a temporary key and disposable install directories.

@@ -1405,6 +1405,8 @@ struct MultistreamDock::State {
 MultistreamDock::MultistreamDock() : state_(std::make_unique<State>(this)) {}
 MultistreamDock::~MultistreamDock() { shutdown(); }
 
+bool MultistreamDock::busy() const { return state_->hasRunningOutput(); }
+
 MultistreamDock::YouTubeTarget MultistreamDock::youtubeTarget() const
 {
     YouTubeTarget target;

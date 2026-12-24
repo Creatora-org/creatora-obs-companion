@@ -27,6 +27,7 @@ public:
     QJsonObject settings() const;
     void startup(QWidget *mainWindow = nullptr);
     void shutdown();
+    bool setFeatureEnabled(bool enabled);
     void revokeRemoteAccess();
     void setRemoteConnected(bool enabled);
     QJsonArray snapshot() const;
@@ -51,7 +52,7 @@ private:
     QSet<QString> busy_;
     std::shared_ptr<std::atomic_bool> remoteLease_;
     QPointer<QWidget> startupParent_;
-    bool loaded_ = false, started_ = false, stopping_ = false, scanning_ = false;
+    bool loaded_ = false, started_ = false, stopping_ = false, scanning_ = false, enabled_ = true;
     bool rendering_ = false, startupReady_ = false;
 
     QJsonObject program(const QString &id) const;
