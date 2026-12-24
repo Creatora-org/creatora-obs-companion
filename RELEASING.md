@@ -90,4 +90,6 @@ The Windows x64 Qt dependency hashes in OBS's `CMakePresets.json` match within 3
 
 Windows PowerShell must permit local scripts and the user must have write access. The helper waits for OBS to exit, checks that the OBS executable and plugin have not changed, then replaces files with adjacent backups. If replacement fails, it attempts to restore the previous files. OBS 32 shares dependencies with other plugins, so different dependency files require manual installation. A successful replacement leaves `.bak` files for recovery. The result appears on the next launch.
 
-For offline tests, build and run `update-target-test` and run `powershell.exe -NoProfile -File tests/update-helper.ps1`. The latter uses a temporary key and disposable install directories.
+Portable OBS paths are resolved relative to the OBS executable directory. An explicit restart preserves the portable flag and can reopen the previous installation after a failed update if OBS and the original plugin still match their recorded hashes. Installing on normal exit keeps OBS closed.
+
+For offline tests, build and run `update-target-test` and run `powershell.exe -NoProfile -File tests/update-helper.ps1`. The latter uses a temporary key, disposable install directories and a simulated OBS launch.

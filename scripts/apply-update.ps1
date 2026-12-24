@@ -3,7 +3,7 @@ param(
     [ValidateSet('Download','Install','Restart','Verify')][string]$Mode,
     [string]$Repository, [string]$Tag, [string]$Target, [string]$Modulus,
     [string]$Plugin, [string]$OriginalHash, [string]$Obs, [string]$ObsHash,
-    [int]$ParentId, [string]$Receipt
+    [int]$ParentId, [string]$Receipt, [switch]$Portable
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -16,6 +16,10 @@ if ($Tag -cnotmatch '^[vt]\d\d\.(0[1-9]|1[0-2])\.[1-9]\d*$' -or
 }
 $asset = 'creatora-obs-companion-v' + $Tag.Substring(1) + "-obs$Target-win64.zip"
 $archive = Join-Path $PSScriptRoot $asset
+# Portable OBS supplies paths relative to bin/64bit. The detached helper runs in TEMP.
+$obsDir = Split-Path -LiteralPath $Obs
+$Plugin = [IO.Path]::GetFullPath([IO.Path]::Combine($obsDir, $Plugin))
+$Receipt = [IO.Path]::GetFullPath([IO.Path]::Combine($obsDir, $Receipt))
 $root = Split-Path -LiteralPath $Plugin
 $isolated = $Target.StartsWith('33.')
 $prefix = if ($isolated) { 'plugins/creatora-obs-companion/' } else { 'obs-plugins/64bit/' }
@@ -105,21 +109,36 @@ if ($Mode -eq 'Download') {
 }
 if ($Mode -eq 'Verify') { $null = Read-VerifiedPackage; return }
 if ($Mode -notin 'Install','Restart') { throw 'Unknown operation' }
-$parent = Get-Process -Id $ParentId -ErrorAction SilentlyContinue
-if ($parent) { $parent.WaitForExit() }
+$failure = $null
+$exited = $false
 try {
+    $parent = Get-Process -Id $ParentId -ErrorAction SilentlyContinue
+    if ($parent) { $parent.WaitForExit() }
+    $exited = $true
     $verified = Read-VerifiedPackage
     Install-VerifiedPackage $verified
-    [IO.File]::WriteAllText($Receipt,"Installed Companion $Tag for OBS $Target.")
+    $result = "Installed Companion $Tag for OBS $Target."
 } catch {
-    [IO.File]::WriteAllText($Receipt,"Companion update failed. Check permissions and install manually. " + $_.Exception.Message)
-    throw
+    $failure = $_
+    $result = "Companion update failed. " + $_.Exception.Message
+}
+try {
+    [IO.File]::WriteAllText($Receipt,$result)
 } finally {
-    foreach ($suffix in '.sig','.sha256','') { [IO.File]::Delete("$archive$suffix") }
-    if ((Split-Path -Leaf $PSScriptRoot) -match '^creatora-update-[a-zA-Z0-9]{6}$' -and
-        (Split-Path -Parent $PSScriptRoot) -eq [IO.Path]::GetTempPath().TrimEnd('\')) {
-        [IO.File]::Delete($PSCommandPath)
-        [IO.Directory]::Delete($PSScriptRoot, $false)
+    try {
+        foreach ($suffix in '.sig','.sha256','') { [IO.File]::Delete("$archive$suffix") }
+        if ((Split-Path -Leaf $PSScriptRoot) -match '^creatora-update-[a-zA-Z0-9]{6}$' -and
+            (Split-Path -Parent $PSScriptRoot) -eq [IO.Path]::GetTempPath().TrimEnd('\')) {
+            [IO.File]::Delete($PSCommandPath)
+            [IO.Directory]::Delete($PSScriptRoot, $false)
+        }
+    } finally {
+        if ($exited -and $Mode -eq 'Restart' -and (Get-FileDigest $Obs) -eq $ObsHash -and
+            (!$failure -or (Get-FileDigest $Plugin) -eq $OriginalHash)) {
+            $launch = @{ FilePath=$Obs; WorkingDirectory=$obsDir }
+            if ($Portable) { $launch.ArgumentList = '--portable' }
+            Start-Process @launch
+        }
     }
 }
-if ($Mode -eq 'Restart') { Start-Process -FilePath $Obs -WorkingDirectory (Split-Path -LiteralPath $Obs) }
+if ($failure) { throw $failure }

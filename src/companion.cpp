@@ -3163,6 +3163,8 @@ void CreatoraCompanion::downloadUpdate()
                    "-Target", updateTarget_, "-Modulus", QStringLiteral(CREATORA_UPDATE_MODULUS),
                    "-Plugin", plugin, "-OriginalHash", pluginHash, "-Obs", obs, "-ObsHash", obsHash,
                    "-ParentId", QString::number(QCoreApplication::applicationPid()), "-Receipt", updateReceipt_};
+    const auto args = QCoreApplication::arguments();
+    if (args.contains("--portable") || args.contains("-p")) updateArgs_ << "-Portable";
     auto *process = new QProcess(this);
     downloadProcess_ = process;
     testUpdates_->setEnabled(false);
