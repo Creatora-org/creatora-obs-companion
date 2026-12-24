@@ -14,10 +14,12 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not [IO.Path]::IsPathRooted($BuildDir)) { $BuildDir = Join-Path $root $BuildDir }
 if (-not [IO.Path]::IsPathRooted($OutputDir)) { $OutputDir = Join-Path $root $OutputDir }
 if ($Version -notmatch '^(?:0\.0\.0|[0-9]{2}\.(?:0[1-9]|1[0-2])\.[1-9][0-9]*)$') { throw 'Version must be YY.MM.V (or 0.0.0 for development builds)' }
-if ($ObsVersion -and ($ObsVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or -not $ObsVersion.StartsWith("$ObsMajor."))) {
+if ($ObsVersion -and ($ObsVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)[1-9][0-9]*)?$' -or -not $ObsVersion.StartsWith("$ObsMajor."))) {
     throw "ObsVersion must be a version matching OBS major $ObsMajor (e.g. $ObsMajor.1.2)"
 }
-$obsLabel = if ($ObsVersion) { "obs$ObsVersion" } else { "obs$ObsMajor" }
+$obsLabel = if (!$ObsVersion) { "obs$ObsMajor" }
+            elseif ($ObsVersion.Contains('-')) { "obs$ObsVersion" }
+            else { 'obs' + ([version]$ObsVersion).ToString(2) }
 $pluginDll = Join-Path $BuildDir "$Configuration\creatora-obs-companion.dll"
 $wsDll = Join-Path $QtRoot 'bin\Qt6WebSockets.dll'
 $tlsDll = Join-Path $QtRoot 'plugins\tls\qschannelbackend.dll'
@@ -32,6 +34,13 @@ $tlsVersion = (Get-Item -LiteralPath $tlsDll).VersionInfo.ProductVersion
 $cm = [regex]::Match($coreVersion, '^\d+\.\d+')
 $wm = [regex]::Match($wsVersion, '^\d+\.\d+')
 $tm = [regex]::Match($tlsVersion, '^\d+\.\d+')
+if ($ObsVersion) {
+    $series = ([version]($ObsVersion.Split('-')[0])).ToString(2)
+    $expectedQt = @{ '32.1'='6.8'; '32.2'='6.11'; '33.0'='6.11'; '33.1'='6.11' }[$series]
+    if ($expectedQt -and $cm.Value -ne $expectedQt) {
+        throw "Qt changed for OBS $series. Review package compatibility before publishing."
+    }
+}
 if (-not $cm.Success -or -not $wm.Success -or -not $tm.Success -or $cm.Value -ne $wm.Value -or $cm.Value -ne $tm.Value) {
     throw "Qt ABI mismatch: OBS QtCore=$coreVersion, WebSockets=$wsVersion, Schannel TLS=$tlsVersion"
 }

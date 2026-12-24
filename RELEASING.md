@@ -68,10 +68,14 @@ CI signs the tag, ZIP filename and lowercase SHA-256 digest separated by LF with
 
 | Running OBS | Qt runtime | Windows x64 package |
 |---|---|---|
-| 32.1.2 | 6.8.x | 32.1.2 |
-| 32.2.x | 6.11.x | 32.2.2 |
-| 33.x | 6.11.x | 33.0.1 |
+| 32.1.x | 6.8.x | 32.1 |
+| 32.2.x | 6.11.x | 32.2 |
+| 33.0.x and 33.1.x | 6.11.x | 33.0 |
 
-These are selection rules. Test each runtime before release. Previews, unknown combinations and unsigned releases require manual review. Windows PowerShell must permit local scripts and the user must have write access. The helper waits for OBS to exit, checks that the OBS executable and plugin have not changed, then replaces files with adjacent backups. If replacement fails, it attempts to restore the previous files. OBS 32 shares dependencies with other plugins, so different dependency files require manual installation. A successful replacement leaves `.bak` files for recovery. The result appears on the next launch.
+The build matrix pins exact SDK versions. Stable ZIPs use the series number. For a dedicated preview, pass the exact OBS version (for example `33.1.0-beta1`) to `package-release.ps1 -ObsVersion` with that preview's build and runtime. The updater checks for the exact preview suffix in the selected Companion release, then the stable series and finally the old patch-specific name. It prefers complete signed packages. A failed signature check stops installation. Unknown runtime combinations and unsigned packages require manual review.
+
+The Windows x64 Qt dependency hashes in OBS's `CMakePresets.json` match within 32.1.0–32.1.2, within 32.2.0–32.2.2 and across 33.0.0, 33.0.1 and 33.1.0-beta1. Recheck the hashes, Qt versions and actual plugin loading before extending these rules.
+
+Windows PowerShell must permit local scripts and the user must have write access. The helper waits for OBS to exit, checks that the OBS executable and plugin have not changed, then replaces files with adjacent backups. If replacement fails, it attempts to restore the previous files. OBS 32 shares dependencies with other plugins, so different dependency files require manual installation. A successful replacement leaves `.bak` files for recovery. The result appears on the next launch.
 
 For offline tests, build and run `update-target-test` and run `powershell.exe -NoProfile -File tests/update-helper.ps1`. The latter uses a temporary key and disposable install directories.

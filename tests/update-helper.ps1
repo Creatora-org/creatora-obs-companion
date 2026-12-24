@@ -13,9 +13,9 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $install 'tls'))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/apply-update.ps1') -Destination $helper
     [IO.File]::WriteAllText($obs, 'obs')
-    foreach ($case in 'tamper','bad-signature','rollback','install','32.1.2','32.2.2') {
-        $target = if ($case.StartsWith('32.')) { $case } else { '33.0.1' }
-        $folder = if ($target -eq '33.0.1') { 'plugins/creatora-obs-companion' } else { 'obs-plugins/64bit' }
+    foreach ($case in 'tamper','bad-signature','rollback','install','32.1','32.2','33.1.0-beta1','32.1.2','32.2.2','33.0.1') {
+        $target = if ($case.StartsWith('3')) { $case } else { '33.0' }
+        $folder = if ($target.StartsWith('33.')) { 'plugins/creatora-obs-companion' } else { 'obs-plugins/64bit' }
         $payload = Join-Path $source $case
         $dir = Join-Path $payload $folder
         [void][IO.Directory]::CreateDirectory((Join-Path $dir 'tls'))

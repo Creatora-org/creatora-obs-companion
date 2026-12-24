@@ -10,13 +10,14 @@ Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 if ($Tag -cnotmatch '^[vt]\d\d\.(0[1-9]|1[0-2])\.[1-9]\d*$' -or
-    $Target -notin '32.1.2','32.2.2','33.0.1' -or $Repository -notmatch '^[\w.-]+/[\w.-]+$') {
+    $Target -cnotmatch '^(?:32\.1(?:\.2)?|32\.2(?:\.2)?|33\.0(?:\.1)?|(?:32\.[12]|33\.[01])\.\d+-(?:beta|rc)[1-9]\d*)$' -or
+    $Repository -notmatch '^[\w.-]+/[\w.-]+$') {
     throw 'Invalid release identifier'
 }
 $asset = 'creatora-obs-companion-v' + $Tag.Substring(1) + "-obs$Target-win64.zip"
 $archive = Join-Path $PSScriptRoot $asset
 $root = Split-Path -LiteralPath $Plugin
-$isolated = $Target -eq '33.0.1'
+$isolated = $Target.StartsWith('33.')
 $prefix = if ($isolated) { 'plugins/creatora-obs-companion/' } else { 'obs-plugins/64bit/' }
 $names = @('Qt6WebSockets.dll','tls/qschannelbackend.dll','creatora-obs-companion.dll')
 function Get-FileDigest([string]$Path) {

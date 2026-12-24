@@ -872,12 +872,11 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     updateRow->addWidget(updateInfo_, 1);
     updateRow->addWidget(checkUpdatesButton);
     updateLayout->addLayout(updateRow);
-    const auto obsVersion = QString::fromUtf8(obs_get_version_string());
-    updateTarget_ = CompanionUpdate::target(obsVersion, QString::fromLatin1(qVersion()));
-    auto *runtime = new QLabel(QString("OBS %1 · Qt %2 · %3").arg(obsVersion, qVersion(),
-        updateTarget_.isEmpty() ? "No compatible Windows package" : "Package for OBS " + updateTarget_), updates);
-    runtime->setWordWrap(true);
-    updateLayout->addWidget(runtime);
+    runtimeInfo_ = new QLabel(updates);
+    runtimeInfo_->setWordWrap(true);
+    runtimeInfo_->setTextFormat(Qt::PlainText);
+    updateLayout->addWidget(runtimeInfo_);
+    showUpdateTarget(CompanionUpdate::target(QString::fromUtf8(obs_get_version_string()), QString::fromLatin1(qVersion())));
     auto option = [this, updates, updateLayout, &config](const QString &id, const QString &text, bool fallback) {
         auto *box = new QCheckBox(text, updates);
         const auto key = "updates/" + id;
@@ -2943,6 +2942,16 @@ void CreatoraCompanion::forgetSecrets()
     }, Qt::QueuedConnection);
 }
 
+void CreatoraCompanion::showUpdateTarget(const QString &target)
+{
+    updateTarget_ = target;
+    const auto obs = QString::fromUtf8(obs_get_version_string());
+    QString label = target.isEmpty() ? "No compatible Windows package" : "Package for OBS " + target;
+    if (!target.isEmpty() && obs.contains('-') && target != obs)
+        label += " (stable fallback, preview compatibility unverified)";
+    runtimeInfo_->setText(QString("OBS %1 · Qt %2 · %3").arg(obs, QString::fromLatin1(qVersion()), label));
+}
+
 void CreatoraCompanion::checkForUpdates()
 {
     if (shuttingDown_ || downloadProcess_ || updateReady_) return;
@@ -3007,6 +3016,9 @@ void CreatoraCompanion::checkForUpdates()
 
         static const QRegularExpression validTag("^[vt]([0-9]{2}[.](?:0[1-9]|1[0-2])[.][1-9][0-9]{0,8})$");
         QJsonArray bestAssets;
+        const auto obs = QString::fromUtf8(obs_get_version_string());
+        const auto qt = QString::fromLatin1(qVersion());
+        QString bestTarget;
         const QVersionNumber current = QVersionNumber::fromString(QStringLiteral(CREATORA_PLUGIN_VERSION));
         QVersionNumber best;
         QString bestTag;
@@ -3024,12 +3036,17 @@ void CreatoraCompanion::checkForUpdates()
             const QString versionText = match.captured(1);
             const QVersionNumber candidate = QVersionNumber::fromString(versionText);
             if (candidate.segmentCount() != 3) continue;
+            const auto assets = release.value("assets").toArray();
+            const auto selected = CompanionUpdate::selectPackage(assets, tag, obs, qt);
+            // A Companion prerelease may only ship a subset of the OBS packages.
+            if (!stable && selected.isEmpty()) continue;
             const int comparison = QVersionNumber::compare(candidate, best);
             if (bestTag.isEmpty() || comparison > 0 ||
                 (comparison == 0 && stable && !bestIsStable)) {
                 best = candidate;
                 bestTag = tag;
-                bestAssets = release.value("assets").toArray();
+                bestAssets = assets;
+                bestTarget = selected;
                 bestIsStable = stable;
             }
         }
@@ -3038,6 +3055,7 @@ void CreatoraCompanion::checkForUpdates()
             updateInfo_->setText(QString("Version %1 — no compatible release found")
                                      .arg(QStringLiteral(CREATORA_PLUGIN_VERSION)));
         } else {
+            showUpdateTarget(bestTarget);
             const int comparison = QVersionNumber::compare(best, current);
             const bool stablePromotion = QStringLiteral(CREATORA_RELEASE_CHANNEL) == "test" && bestIsStable && comparison == 0;
             if (comparison > 0 || stablePromotion) {

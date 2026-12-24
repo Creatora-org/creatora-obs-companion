@@ -212,16 +212,18 @@ obs-plugins/
 
 GitHub Actions now produces three distinct Windows archives for each version tag:
 
-- `creatora-obs-companion-vVERSION-obs32.1.2-win64.zip` (OBS 32.1.2, Qt 6.8.3)
-- `creatora-obs-companion-vVERSION-obs32.2.2-win64.zip` (OBS 32.2.2, Qt 6.11.1)
-- `creatora-obs-companion-vVERSION-obs33.0.1-win64.zip` (OBS 33.0.1)
+- `creatora-obs-companion-vVERSION-obs32.1-win64.zip` (built against OBS 32.1.2, Qt 6.8.3)
+- `creatora-obs-companion-vVERSION-obs32.2-win64.zip` (built against OBS 32.2.2, Qt 6.11.1)
+- `creatora-obs-companion-vVERSION-obs33.0-win64.zip` (built against OBS 33.0.1, Qt 6.11.1)
 
 The archive's **internal folder layout** remains `obs-plugins/64bit` for both
 OBS 32 versions and `plugins/creatora-obs-companion` for OBS 33. Each contains
 the companion DLL, Qt WebSockets DLL, and Windows Schannel TLS backend DLL.
 The build verifies Qt WebSockets and Schannel major/minor versions against
-Qt6Core.dll from the matching official OBS runtime; release filenames include
-the exact OBS version to avoid accidental ABI mismatches.
+Qt6Core.dll from the matching official OBS runtime. The updater prefers an exact
+OBS beta or RC package when present in the selected Companion release. Otherwise
+it shows the stable fallback and warns that preview compatibility is unverified.
+The experimental releases setting controls the Companion release channel separately.
 
 ## OBS-managed companion settings and portable installations
 

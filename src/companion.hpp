@@ -149,6 +149,8 @@ private:
     void persistAutomation();
     static void frontendEvent(enum obs_frontend_event event, void *data);
     void checkForUpdates();
+    QLabel *runtimeInfo_ = nullptr;
+    void showUpdateTarget(const QString &target);
     void downloadUpdate();
     void installOnExit();
     QCheckBox *autoCheck_, *autoDownload_, *autoInstall_, *testUpdates_, *notifyUpdates_;

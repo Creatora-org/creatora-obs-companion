@@ -6,10 +6,11 @@ int main()
     using namespace CompanionUpdate;
     struct Case { const char *obs, *qt, *expected; };
     const Case cases[] = {
-        {"32.1.2", "6.8.3", "32.1.2"}, {"32.1.2", "6.11.1", ""}, {"32.1.1", "6.8.3", ""},
-        {"32.2.0", "6.11.1", "32.2.2"}, {"32.2.2", "6.11.1", "32.2.2"}, {"32.2.3", "6.8.3", ""},
-        {"32.3.0", "6.11.1", ""}, {"33.0.1", "6.11.1", "33.0.1"}, {"33.1.0", "6.11.2", "33.0.1"},
-        {"33.0.1-beta1", "6.11.1", ""}, {"33.1.0", "6.12.0", ""}, {"34.0.0", "6.11.1", ""}
+        {"32.1.0", "6.8.3", "32.1"}, {"32.1.1", "6.8.3", "32.1"}, {"32.1.2", "6.8.3", "32.1"},
+        {"32.1.2", "6.11.1", ""}, {"32.2.0", "6.11.1", "32.2"}, {"32.2.2", "6.11.1", "32.2"},
+        {"32.2.3", "6.8.3", ""}, {"32.3.0", "6.11.1", ""}, {"33.0.1", "6.11.1", "33.0"},
+        {"33.1.0", "6.11.2", "33.0"}, {"33.1.0-beta1", "6.11.1", "33.0"}, {"33.1.0-rc1", "6.11.1", "33.0"},
+        {"33.1.0-beta1", "6.12.0", ""}, {"33.1.0-dev", "6.11.1", ""}, {"34.0.0", "6.11.1", ""}
     };
     for (const auto &test : cases) {
         const auto result = target(test.obs, test.qt);
@@ -23,7 +24,25 @@ int main()
         }
         if (!signedPackage(assets, "v27.01.1", result) || !signedPackage(assets, "t27.01.1", result) ||
             signedPackage(assets, "v27.01.2", result) ||
-            signedPackage(assets, "v27.01.1", result == "32.1.2" ? "32.2.2" : "32.1.2")) return 3;
+            signedPackage(assets, "v27.01.1", result == "32.1" ? "32.2" : "32.1")) return 3;
+        if (selectPackage(assets, "v27.01.1", test.obs, test.qt) != result) return 4;
     }
+    QJsonArray assets;
+    auto add = [&](const QString &target, const QString &suffix) {
+        assets.append(QJsonObject{{"name", packageName("v26.12.15", target) + suffix},
+                                  {"state", "uploaded"}, {"size", 384}});
+    };
+    auto preview = [&] { return selectPackage(assets, "v26.12.15", "33.1.0-beta1", "6.11.1"); };
+    add("33.0.1", "");
+    if (preview() != "33.0.1" || signedPackage(assets, "v26.12.15", preview())) return 5;
+    for (auto suffix : {"", ".sha256", ".sig"}) add("33.0", suffix);
+    add("33.1.0-beta1", "");
+    if (preview() != "33.0") return 6;
+    add("33.1.0-beta1", ".sha256");
+    add("33.1.0-beta1", ".sig");
+    if (preview() != "33.1.0-beta1") return 7;
+    if (selectPackage(assets, "v26.12.15", "33.1.0-beta2", "6.11.1") != "33.0" ||
+        selectPackage(assets, "v26.12.15", "33.0.1", "6.11.1") != "33.0" ||
+        !selectPackage(assets, "v26.12.15", "33.1.0-beta1", "6.8.3").isEmpty()) return 8;
     puts("OBS/Qt compatibility and package selection passed");
 }
