@@ -62,19 +62,36 @@ inline bool validManifest(const QJsonObject &release)
     return hasZip;
 }
 
-inline bool signedPackage(const QJsonArray &assets, const QString &tag, const QString &obsTarget)
+inline bool hasSignedArchive(const QJsonArray &assets, const QString &archive)
 {
-    if (obsTarget.isEmpty()) return false;
-    const auto zip = packageName(tag, obsTarget);
-    QSet<QString> required{zip, zip + ".sha256", zip + ".sig"};
+    if (archive.isEmpty()) return false;
+    QSet<QString> required{archive, archive + ".sha256", archive + ".sig"};
     for (const auto &value : assets) {
         const auto asset = value.toObject();
         const auto size = asset["size"].toInteger();
         const auto name = asset["name"].toString();
-        if (asset["state"] == "uploaded" && size > 0 && size <= (name == zip ? 32 * 1024 * 1024 : 4096))
+        if (asset["state"] == "uploaded" && size > 0 && size <= (name == archive ? 32 * 1024 * 1024 : 4096))
             required.remove(name);
     }
     return required.isEmpty();
+}
+
+inline bool signedPackage(const QJsonArray &assets, const QString &tag, const QString &obsTarget)
+{
+    return !obsTarget.isEmpty() && hasSignedArchive(assets, packageName(tag, obsTarget));
+}
+
+inline QString nativeArchive(const QJsonArray &assets, const QString &tag, const QString &obs,
+                             const QString &qt, const QString &platform)
+{
+    if (!tag.startsWith('v') || !obs.startsWith("33.0.")) return {};
+    if (platform == "macos-arm64") {
+        if (!qt.startsWith("6.11.")) return {};
+    } else if (platform != "linux-x86_64") {
+        return {};
+    }
+    const auto archive = "creatora-obs-companion-" + tag + "-obs33.0-" + platform + "-experimental.tar.gz";
+    return hasSignedArchive(assets, archive) ? archive : QString{};
 }
 
 inline QString selectPackage(const QJsonArray &assets, const QString &tag, const QString &obs, const QString &qt)

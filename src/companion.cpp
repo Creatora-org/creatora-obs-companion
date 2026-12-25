@@ -91,6 +91,19 @@ QString creatoraPluginPath();
 #endif
 
 namespace {
+#ifndef Q_OS_WIN
+#if defined(Q_OS_MACOS) && defined(Q_PROCESSOR_ARM_64)
+constexpr auto nativePlatform = "macos-arm64";
+constexpr auto nativeLabel = "macOS (Apple Silicon)";
+#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64)
+constexpr auto nativePlatform = "linux-x86_64";
+constexpr auto nativeLabel = "Linux (x86_64)";
+#else
+constexpr auto nativePlatform = "";
+constexpr auto nativeLabel = "Unsupported platform";
+#endif
+#endif
+
 obs_sceneitem_t *findControlItem(obs_scene_t *scene, const QJsonObject &args)
 {
     const auto groups = args.value("groups").toArray();
@@ -876,7 +889,11 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     runtimeInfo_->setWordWrap(true);
     runtimeInfo_->setTextFormat(Qt::PlainText);
     updateLayout->addWidget(runtimeInfo_);
+#ifdef Q_OS_WIN
     showUpdateTarget(CompanionUpdate::target(QString::fromUtf8(obs_get_version_string()), QString::fromLatin1(qVersion())));
+#else
+    showUpdateTarget({});
+#endif
     auto option = [this, updates, updateLayout, &config](const QString &id, const QString &text, bool fallback) {
         auto *box = new QCheckBox(text, updates);
         const auto key = "updates/" + id;
@@ -892,6 +909,11 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     autoInstall_ = option("install", "Install downloaded updates when OBS closes", true);
     testUpdates_ = option("test", "Include experimental releases", QStringLiteral(CREATORA_RELEASE_CHANNEL) == "test");
     notifyUpdates_ = option("notify", "Notify me after installation", true);
+#ifndef Q_OS_WIN
+    autoDownload_->hide();
+    autoInstall_->hide();
+    notifyUpdates_->hide();
+#endif
     download_ = new QPushButton("Download update", updates);
     restart_ = new QPushButton("Restart OBS and update", updates);
     download_->hide();
@@ -2946,9 +2968,13 @@ void CreatoraCompanion::showUpdateTarget(const QString &target)
 {
     updateTarget_ = target;
     const auto obs = QString::fromUtf8(obs_get_version_string());
+#ifdef Q_OS_WIN
     QString label = target.isEmpty() ? "No compatible Windows package" : "Package for OBS " + target;
     if (!target.isEmpty() && obs.contains('-') && target != obs)
         label += " (stable fallback, preview compatibility unverified)";
+#else
+    const auto label = QString::fromLatin1(nativeLabel) + " · Manual installation";
+#endif
     runtimeInfo_->setText(QString("OBS %1 · Qt %2 · %3").arg(obs, QString::fromLatin1(qVersion()), label));
 }
 
@@ -3081,7 +3107,11 @@ void CreatoraCompanion::checkForUpdates()
             const QVersionNumber candidate = QVersionNumber::fromString(versionText);
             if (candidate.segmentCount() != 3) continue;
             const auto assets = release.value("assets").toArray();
+#ifdef Q_OS_WIN
             const auto selected = CompanionUpdate::selectPackage(assets, tag, obs, qt);
+#else
+            const auto selected = CompanionUpdate::nativeArchive(assets, tag, obs, qt, nativePlatform);
+#endif
             // A Companion prerelease may only ship a subset of the OBS packages.
             if (!stable && selected.isEmpty()) continue;
             const int comparison = QVersionNumber::compare(candidate, best);
@@ -3100,7 +3130,8 @@ void CreatoraCompanion::checkForUpdates()
                                      .arg(QStringLiteral(CREATORA_PLUGIN_VERSION)));
         } else {
             auto &feed = updateFeeds_[testChannel];
-            if (!feed.fresh()) {
+            // The first stable manifest can precede the Mac and Linux uploads.
+            if (!feed.fresh() && !bestTarget.isEmpty()) {
                 feed.data = document;
                 feed.age.start();
             }
@@ -3112,17 +3143,30 @@ void CreatoraCompanion::checkForUpdates()
                                            QString::fromUtf8(QUrl::toPercentEncoding(bestTag));
                 const auto link = QString("Version %1 — <a href=\"%2\">View %3 release notes</a>")
                     .arg(QStringLiteral(CREATORA_PLUGIN_VERSION), releaseUrl.toHtmlEscaped(), bestTag.toHtmlEscaped());
+#ifdef Q_OS_WIN
                 if (updateTarget_.isEmpty()) {
                     updateInfo_->setText(link + "<br>No matching OBS and Qt build. Automatic installation skipped.");
-                } else if (QStringLiteral(CREATORA_UPDATE_MODULUS).isEmpty() ||
-                           !CompanionUpdate::signedPackage(bestAssets, bestTag, updateTarget_)) {
-                    updateInfo_->setText(link + "<br>Manual install only. A trusted signed package is unavailable.");
+                } else if (QStringLiteral(CREATORA_UPDATE_MODULUS).isEmpty()) {
+                    updateInfo_->setText(link + "<br>Manual installation required. This build has no update verification key.");
+                } else if (!CompanionUpdate::signedPackage(bestAssets, bestTag, updateTarget_)) {
+                    updateInfo_->setText(link + "<br>Manual installation required. The package checksum or signature is missing or invalid.");
                 } else {
                     updateInfo_->setText(link);
                     updateTag_ = bestTag;
                     download_->show();
                     if (autoDownload_->isChecked()) downloadUpdate();
                 }
+#else
+                if (bestTarget.isEmpty()) {
+                    updateInfo_->setText(link + "<br>No matching package with a checksum and signature is listed for this platform.");
+                } else {
+                    const auto url = "https://github.com/" + repository + "/releases/download/" + bestTag + "/" + bestTarget;
+                    updateInfo_->setText(link + QString("<br><a href=\"%1\">Download for %2</a> (experimental)"
+                                                       " · <a href=\"%1.sha256\">Checksum</a>"
+                                                       " · <a href=\"%1.sig\">Signature</a>")
+                                                   .arg(url.toHtmlEscaped(), QString::fromLatin1(nativeLabel)));
+                }
+#endif
             } else {
                 updateInfo_->setText(QString("Version %1 — up to date (%2 channel)")
                                          .arg(QStringLiteral(CREATORA_PLUGIN_VERSION),
