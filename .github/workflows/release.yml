@@ -536,8 +536,9 @@ jobs:
           tar -xzf companion/dist/*-macos-arm64-experimental.tar.gz -C "$staging"
           bundle="$staging/creatora-obs-companion.plugin"
           framework="$bundle/Contents/Frameworks/QtWebSockets.framework"
+          tls="$bundle/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
           codesign --verify --strict --deep --verbose=2 "$bundle"
-          for component in "$framework" "$bundle"; do
+          for component in "$framework" "$tls" "$bundle"; do
             info=$(codesign --display --verbose=4 --arch arm64 "$component" 2>&1)
             echo "$info"
             grep -Fxq 'Signature=adhoc' <<< "$info"
@@ -546,6 +547,11 @@ jobs:
           minimum=$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')
           echo "Companion minimum macOS $minimum, OBS target $MACOSX_DEPLOYMENT_TARGET"
           test "$minimum" = "$MACOSX_DEPLOYMENT_TARGET"
+          echo "COMPANION_TEST_BUNDLE=$bundle" >> "$GITHUB_ENV"
+      - name: Check TLS using only the extracted Companion plugins
+        run: |
+          cmake --build companion/build-macos --config Release --target qt-tls-test
+          companion/build-macos/Release/qt-tls-test "$COMPANION_TEST_BUNDLE/Contents/PlugIns" securetransport
       - name: Upload experimental artifact
         uses: actions/upload-artifact@v6
         with:

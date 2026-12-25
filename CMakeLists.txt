@@ -156,6 +156,12 @@ install(TARGETS creatora-obs-companion
   LIBRARY DESTINATION "obs-plugins/64bit"
   RUNTIME DESTINATION "obs-plugins/64bit")
 
+if(APPLE OR WIN32)
+  add_executable(qt-tls-test EXCLUDE_FROM_ALL tests/qt-tls.cpp)
+  target_link_libraries(qt-tls-test PRIVATE Qt6::Core Qt6::Network)
+  set_target_properties(qt-tls-test PROPERTIES BUILD_WITH_INSTALL_RPATH OFF)
+endif()
+
 if(WIN32)
   add_executable(update-target-test EXCLUDE_FROM_ALL tests/update-target.cpp)
   target_include_directories(update-target-test PRIVATE src)

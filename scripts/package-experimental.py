@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 
 PLUGIN = "creatora-obs-companion"
+MAC_TLS = "libqsecuretransportbackend.dylib"
 
 
 def mac_bundle(stage, binary, version, arch):
@@ -33,13 +34,19 @@ def mac_bundle(stage, binary, version, arch):
 
     # OBS provides the core Qt frameworks. Ship the additional WebSockets module.
     framework = "QtWebSockets.framework"
-    source = Path(os.environ["QT_ROOT_DIR"]) / "lib" / framework
+    qt = Path(os.environ["QT_ROOT_DIR"])
+    source = qt / "lib" / framework
     target = contents / "Frameworks" / framework
     shutil.copytree(source, target, symlinks=True,
                     ignore=shutil.ignore_patterns("Headers", "*.dSYM", "*_debug*"))
-    for path in (executable, target / "QtWebSockets"):
+    # OBS can ship QtNetwork without its dynamically loaded TLS backend.
+    tls = contents / "PlugIns" / "tls" / MAC_TLS
+    tls.parent.mkdir(parents=True)
+    shutil.copyfile(qt / "plugins" / "tls" / tls.name, tls)
+    tls.chmod(0o755)
+    for path in (executable, target / "QtWebSockets", tls):
         subprocess.run(["lipo", str(path), "-verify_arch", arch], check=True)
-    for path in (target, bundle):
+    for path in (target, tls, bundle):
         subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", str(bundle)], check=True)
     return bundle
@@ -69,7 +76,7 @@ def package(platform, build, version, output, arch=None):
             (root / "data").mkdir(parents=True)
             shutil.copy2(binaries[0], root / (PLUGIN + ".so"))
         def archive_permissions(entry):
-            if entry.isfile() and entry.name.endswith("/MacOS/" + PLUGIN):
+            if entry.isfile() and entry.name.endswith(("/MacOS/" + PLUGIN, "/PlugIns/tls/" + MAC_TLS)):
                 entry.mode = 0o755
             return entry
 

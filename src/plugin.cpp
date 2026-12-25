@@ -4,6 +4,10 @@
 #include <QApplication>
 #include <QPointer>
 #include <QFileInfo>
+#ifdef Q_OS_MACOS
+#include <QDir>
+#include <QSslSocket>
+#endif
 #include <QVersionNumber>
 #include <QtGlobal>
 
@@ -34,8 +38,19 @@ bool obs_module_load(void)
         blog(LOG_ERROR, "[Creatora] Could not initialize: QApplication instance not available");
         return false;
     }
-    QApplication::addLibraryPath(QFileInfo(QString::fromUtf8(
-        obs_get_module_binary_path(obs_current_module()))).absolutePath());
+    const auto moduleDir = QFileInfo(creatoraPluginPath()).absolutePath();
+#ifdef Q_OS_MACOS
+    const auto plugins = QDir::cleanPath(moduleDir + "/../PlugIns");
+    QApplication::addLibraryPath(plugins);
+    if (!QSslSocket::supportsSsl()) {
+        blog(LOG_WARNING, "[Creatora] Qt TLS initialization failed. Plugin directory: %s, available backends: %s",
+             qUtf8Printable(plugins), qUtf8Printable(QSslSocket::availableBackends().join(", ")));
+    } else {
+        blog(LOG_INFO, "[Creatora] Qt TLS backend: %s", qUtf8Printable(QSslSocket::activeBackend()));
+    }
+#else
+    QApplication::addLibraryPath(moduleDir);
+#endif
     companion = new CreatoraCompanion;
     if (!obs_frontend_add_dock_by_id("creatora-companion-dock", "Creatora Companion", companion)) {
         delete companion;
