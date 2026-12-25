@@ -57,6 +57,18 @@ int main()
         }
         if (native(platform) != archive) return 16;
     }
+    const QString installer = "creatora-obs-companion-v26.12.15-obs33.0-macos-arm64-experimental.pkg";
+    QJsonArray installerAssets;
+    for (auto suffix : {"", ".sha256", ".sig"}) {
+        if (!nativeArchive(installerAssets, "v26.12.15", "33.0.3", "6.11.1", "macos-arm64").isEmpty())
+            return 18;
+        QJsonObject asset{{"name", installer + suffix}, {"state", "uploaded"}, {"size", 384}};
+        installerAssets.append(asset);
+        assets.append(asset);
+    }
+    if (native("macos-arm64") != installer ||
+        nativeArchive(installerAssets, "v26.12.15", "33.0.3", "6.11.1", "macos-arm64") != installer ||
+        !native("linux-x86_64").endsWith(".tar.gz")) return 19;
     if (!native("macos-x86_64").isEmpty() ||
         !nativeArchive(assets, "v26.12.15", "32.2.2", "6.11.1", "macos-arm64").isEmpty() ||
         !nativeArchive(assets, "v26.12.15", "33.0.3", "6.8.3", "macos-arm64").isEmpty() ||

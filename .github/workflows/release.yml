@@ -219,7 +219,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          packages=(dist/*.zip dist/*.tar.gz)
+          packages=(dist/*.zip dist/*.pkg dist/*.tar.gz)
           for file in "${packages[@]}"; do
             test ! -e "$file.sig" && test ! -L "$file.sig" || exit 1
             test -s "$file" && test -s "$file.sha256" || exit 1
@@ -340,7 +340,9 @@ jobs:
           }
           published=0
           for platform in macos-arm64 linux-x86_64; do
-            package="creatora-obs-companion-$GITHUB_REF_NAME-obs33.0-$platform-experimental.tar.gz"
+            extension=tar.gz
+            if [[ "$platform" == macos-arm64 ]]; then extension=pkg; fi
+            package="creatora-obs-companion-$GITHUB_REF_NAME-obs33.0-$platform-experimental.$extension"
             if [[ ! -s "$package" || ! -s "$package.sha256" ]]; then
               echo "::warning::No complete $platform package was built"
               continue
@@ -372,7 +374,7 @@ jobs:
           if sum(a["name"].endswith("-win64.zip") for a in assets) != 3:
               raise SystemExit("Missing Windows packages in release")
           names = {a["name"] for a in assets}
-          for archive in Path("dist").glob("*.tar.gz"):
+          for archive in [*Path("dist").glob("*.pkg"), *Path("dist").glob("*.tar.gz")]:
               if archive.name not in names or archive.name + ".sha256" not in names:
                   raise SystemExit(f"Missing experimental package or checksum for {archive.name}")
               if Path(str(archive) + ".sig").exists() and archive.name + ".sig" not in names:
@@ -533,8 +535,11 @@ jobs:
         run: |
           set -euo pipefail
           staging=$(mktemp -d "$RUNNER_TEMP/companion-verify.XXXXXX")
-          tar -xzf companion/dist/*-macos-arm64-experimental.tar.gz -C "$staging"
-          bundle="$staging/creatora-obs-companion.plugin"
+          pkgutil --expand-full companion/dist/*-macos-arm64-experimental.pkg "$staging/expanded"
+          grep -Fq 'install-location="/Library/Application Support/obs-studio/plugins"' "$staging/expanded/PackageInfo"
+          grep -Fq 'relocatable="false"' "$staging/expanded/PackageInfo"
+          bundle="$staging/expanded/Payload/creatora-obs-companion.plugin"
+          test -x "$bundle/Contents/MacOS/creatora-obs-companion"
           framework="$bundle/Contents/Frameworks/QtWebSockets.framework"
           tls="$bundle/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
           codesign --verify --strict --deep --verbose=2 "$bundle"
@@ -542,6 +547,7 @@ jobs:
             info=$(codesign --display --verbose=4 --arch arm64 "$component" 2>&1)
             echo "$info"
             grep -Fxq 'Signature=adhoc' <<< "$info"
+            grep -Eq 'flags=.*runtime' <<< "$info"
           done
           binary="$bundle/Contents/MacOS/creatora-obs-companion"
           minimum=$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')

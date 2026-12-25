@@ -85,12 +85,15 @@ inline QString nativeArchive(const QJsonArray &assets, const QString &tag, const
                              const QString &qt, const QString &platform)
 {
     if (!tag.startsWith('v') || !obs.startsWith("33.0.")) return {};
+    const auto base = "creatora-obs-companion-" + tag + "-obs33.0-" + platform + "-experimental";
     if (platform == "macos-arm64") {
         if (!qt.startsWith("6.11.")) return {};
+        const auto installer = base + ".pkg";
+        if (hasSignedArchive(assets, installer)) return installer;
     } else if (platform != "linux-x86_64") {
         return {};
     }
-    const auto archive = "creatora-obs-companion-" + tag + "-obs33.0-" + platform + "-experimental.tar.gz";
+    const auto archive = base + ".tar.gz";
     return hasSignedArchive(assets, archive) ? archive : QString{};
 }
 

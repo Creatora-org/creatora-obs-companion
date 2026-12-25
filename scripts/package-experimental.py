@@ -1,4 +1,4 @@
-"""Package the native OBS 33 CI builds without requiring an installer."""
+"""Package the native OBS 33 CI builds."""
 import argparse
 import hashlib
 import os
@@ -47,7 +47,7 @@ def mac_bundle(stage, binary, version, arch):
     for path in (executable, target / "QtWebSockets", tls):
         subprocess.run(["lipo", str(path), "-verify_arch", arch], check=True)
     for path in (target, tls, bundle):
-        subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+        subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-", str(path)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", str(bundle)], check=True)
     return bundle
 
@@ -67,23 +67,36 @@ def package(platform, build, version, output, arch=None):
         raise ValueError(f"Expected one {platform} plugin binary, found {binaries}")
 
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / f"{PLUGIN}-v{version}-obs33.0-{platform}-{arch}-experimental.tar.gz"
+    extension = "pkg" if platform == "macos" else "tar.gz"
+    archive = output / f"{PLUGIN}-v{version}-obs33.0-{platform}-{arch}-experimental.{extension}"
     with tempfile.TemporaryDirectory() as temp:
         if platform == "macos":
-            root = mac_bundle(Path(temp), binaries[0], version, arch)
+            payload = Path(temp) / "payload"
+            destination = "/Library/Application Support/obs-studio/plugins"
+            bundle = mac_bundle(payload, binaries[0], version, arch)
+            # Never relocate upgrades into a user's old manually installed copy.
+            components = Path(temp) / "components.plist"
+            components.write_bytes(plistlib.dumps([{
+                "RootRelativeBundlePath": str(bundle.relative_to(payload)),
+                "BundleIsRelocatable": False,
+                "BundleIsVersionChecked": True,
+                "BundleOverwriteAction": "upgrade",
+                "BundleHasStrictIdentifier": True,
+            }]))
+            subprocess.run([
+                "pkgbuild", "--root", str(payload), "--install-location", destination,
+                "--component-plist", str(components), "--ownership", "recommended",
+                "--identifier", "org.creatora.obs-companion.pkg", "--version", version,
+                str(archive),
+            ], check=True)
         else:
             root = Path(temp) / PLUGIN
             (root / "data").mkdir(parents=True)
             shutil.copy2(binaries[0], root / (PLUGIN + ".so"))
-        def archive_permissions(entry):
-            if entry.isfile() and entry.name.endswith(("/MacOS/" + PLUGIN, "/PlugIns/tls/" + MAC_TLS)):
-                entry.mode = 0o755
-            return entry
-
-        with tarfile.open(archive, "w:gz") as tar:
-            tar.add(root, arcname=root.name, filter=archive_permissions)
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.add(root, arcname=root.name)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_suffix(".gz.sha256").write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
+    archive.with_name(archive.name + ".sha256").write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
     print(archive)
 
 

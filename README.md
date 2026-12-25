@@ -4,24 +4,28 @@
 
 Windows x64 is the primary platform. Stable releases also include experimental OBS 33 packages when their builds succeed. These require manual installation with OBS closed.
 
-- **macOS** — Choose `macos-arm64` for native Apple Silicon OBS (including M4). Extract one `.plugin` bundle to `~/Library/Application Support/obs-studio/plugins/`. The bundle is ad hoc signed and has no Apple notarization.
+- **macOS (Apple Silicon)** — Download the `macos-arm64-experimental.pkg` installer. Verify the download, quit OBS, then run the installer with administrator approval. It installs `creatora-obs-companion.plugin` in `/Library/Application Support/obs-studio/plugins/` for all users. The plugin uses ad hoc signing with hardened runtime. The installer has no Apple signature or notarization.
 - **Linux x86_64** — Extract the `creatora-obs-companion` directory to `$XDG_DATA_HOME/obs-studio/plugins/` (normally `~/.local/share/obs-studio/plugins/`). The native build targets Ubuntu 26.04 and requires compatible Qt 6 WebSockets and FFmpeg libraries.
 
 Use the accompanying `.sha256` file to check the archive. Signed releases also provide detached RSA signatures (`.sig`) for every platform. See [package verification](RELEASING.md#release-package-signing). Native loading and pairing have not been verified on macOS and Linux. Automatic installation remains Windows-only.
 
 Native source plugin. The server API is specified separately in `docs/CODEX_SERVER_IMPLEMENTATION.md`; it must be implemented before pairing works.
 
+## Moving from the old Mac archive
+
+Keep a backup of your working plugin outside OBS. With OBS closed, move any existing `creatora-obs-companion.plugin` out of `~/Library/Application Support/obs-studio/plugins/` before using the system-wide installer. The installer leaves per-user copies and settings untouched. If you have an older Companion version, download the first installer directly from [GitHub Releases](https://github.com/Creatora-org/creatora-obs-companion/releases) because older update checks only recognize archives.
+
 ## If macOS blocks Companion
 
 Check the installed bundle in Terminal with OBS closed.
 
 ```sh
-plugin="$HOME/Library/Application Support/obs-studio/plugins/creatora-obs-companion.plugin"
+plugin="/Library/Application Support/obs-studio/plugins/creatora-obs-companion.plugin"
 codesign --verify --deep --strict --verbose=2 "$plugin"
 codesign --display --verbose=4 "$plugin" 2>&1 | grep Signature
 ```
 
-Expect a successful verification and `Signature=adhoc`. If verification fails, replace the entire bundle from a freshly verified archive. Avoid merging plugin folders. If macOS reports an unidentified developer and you trust the verified download, use [Apple's per-item approval instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security** if offered for Companion, then reopen OBS. A valid ad hoc signature does not establish an Apple-verified developer identity.
+Expect a successful verification and `Signature=adhoc`. If verification fails, replace the entire bundle using a freshly verified installer. Avoid merging plugin folders. If macOS reports an unidentified developer and you trust the verified download, use [Apple's per-item approval instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security** if offered for Companion, then reopen OBS. A valid ad hoc signature does not establish an Apple-verified developer identity.
 
 If OBS still cannot load the plugin, open **Help → Log Files → View Current Log** and look for `creatora-obs-companion`, `dlopen` or `Library not loaded`. Include those lines and your macOS and OBS versions in the report.
 

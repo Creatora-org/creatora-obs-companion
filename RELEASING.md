@@ -7,7 +7,7 @@ Versions use `YY.MM.V`: two-digit UTC year and month, followed by a positive rel
 ## Test versus stable tags
 
 - `tYY.MM.V` (e.g. `t26.12.1`): build the three Windows x64 targets **only** (OBS 32.1.2, OBS 32.2.2, and OBS 33.0.1). Publish their ZIPs and SHA-256 checksums as a GitHub **prerelease**. macOS/Linux jobs are skipped.
-- `vYY.MM.V` (e.g. `v26.12.1`) publishes Windows packages first. Once the experimental jobs finish, the workflow attaches the available macOS and Linux archives and SHA-256 files to both the Companion release and its Creatora mirror.
+- `vYY.MM.V` (e.g. `v26.12.1`) publishes Windows packages first. Once the experimental jobs finish, the workflow attaches the available macOS and Linux packages and SHA-256 files to both the Companion release and its Creatora mirror.
 - Pushes to `main`: automatically run all existing CI jobs without publishing a release.
 - Feature-branch pushes and pull requests: **no automatic builds**.
 - Manual workflow dispatch (`Actions` → `Build and release OBS Companion` → `Run workflow`): select any branch, including feature branches, to build on demand without publishing a release.
@@ -38,7 +38,7 @@ GitHub Releases uses `--prerelease` for test tags so test builds do not replace 
 
 ## Experimental platforms
 
-The experimental jobs target OBS 33 on Apple Silicon (arm64, including M4) and Linux x86_64. Each creates a versioned `.tar.gz` and `.sha256`. Ordinary CI keeps these files in Actions. Stable tag builds also upload them to GitHub Releases. Test tags remain Windows-only.
+The experimental jobs target OBS 33 on Apple Silicon (arm64, including M4) and Linux x86_64. macOS produces a system-wide `.pkg` installer and Linux produces a `.tar.gz` archive. Both include a separate `.sha256` file. Ordinary CI keeps these files in Actions. Stable tag builds also upload them to GitHub Releases. Test tags remain Windows-only.
 
 ### Sharing the CreatoraWave Mac
 
@@ -48,7 +48,7 @@ Stable tag pushes check for an online, idle runner with the `self-hosted`, `macO
 2. Provide `MACOS_RUNNER_TOKEN` to Companion as an Actions secret with **Self-hosted runners** read access for the organization. The selector checks organization groups visible to this repository and their workflow restrictions. Directly registered repository runners are a fallback and require **Administration** read access for this repository. A CreatoraWave repository secret is scoped to that repository.
 3. Use an isolated build account with Xcode and macOS SDK 26 or newer, CMake, Python 3 and Git. Allow only trusted release workflows to run on the machine. Keep public repositories on hosted runners unless the self-hosted environment is isolated from credentials and other workloads.
 
-The selected Mac builds OBS development libraries and Companion for ARM64. Companion inherits the minimum macOS version from the OBS CMake cache. Packaging checks the binaries with `lipo` and signs Qt WebSockets and the Secure Transport TLS backend before signing the plugin with `codesign --sign -`. No Apple account or signing certificate is required. Before upload, CI extracts the archive, verifies the ad hoc signatures and checks the plugin's minimum macOS version against OBS. The TLS smoke test restricts Qt's plugin search to the extracted bundle and requires a working Secure Transport backend.
+The selected Mac builds OBS development libraries and Companion for ARM64. Companion inherits the minimum macOS version from the OBS CMake cache. Packaging checks the binaries with `lipo` and signs Qt WebSockets and the Secure Transport TLS backend before signing the plugin with `codesign --options runtime --sign -`. Apple’s `pkgbuild` targets `/Library/Application Support/obs-studio/plugins` and replaces the whole Companion bundle on upgrade. Relocation is disabled so Installer cannot select an old per-user copy. The installer itself is unsigned and unnotarized. No Apple account or signing certificate is required. Before upload, CI expands the installer, checks the destination, verifies hardened runtime and the ad hoc signatures and checks the plugin's minimum macOS version against OBS. The TLS smoke test restricts Qt's plugin search to the extracted bundle and requires a working Secure Transport backend.
 
 Windows publication proceeds independently of experimental builds. Check the **Attach experimental macOS and Linux packages** job for missing packages or checksum errors. Both release pages receive the archives, checksums and detached signatures. Existing package assets must match their published digests. Only `latest.json` is refreshed after the experimental uploads. The Windows updater uses only signed Windows ZIPs.
 
@@ -76,13 +76,13 @@ The first trusted build needs a manual installation. Configure the GitHub Action
 
 For an existing public key, derive the variable with `openssl rsa -pubin -in public.pem -noout -modulus | cut -d= -f2 | xxd -r -p | openssl base64 -A`. When neither setting exists, releases remain manual. A partial or mismatched configuration fails publication.
 
-GitHub-hosted Ubuntu signs the Companion tag, exact archive filename and lowercase SHA-256 digest separated by LF with no trailing newline. The mirror uses the same signatures and original `v` tag. The Windows updater verifies these before offering a restart and again before installation. Mac and Linux installation is manual. The Mac bundle retains its separate Apple ad hoc signature.
+GitHub-hosted Ubuntu signs the Companion tag, exact package filename and lowercase SHA-256 digest separated by LF with no trailing newline. The mirror uses the same signatures and original `v` tag. The Windows updater verifies these before offering a restart and again before installation. Mac and Linux installation is manual. The Mac bundle retains its separate Apple ad hoc signature.
 
 To verify a downloaded stable package, place its `.sig` alongside it and use an independently trusted release public key in PEM format. Set `tag` and `file` to match the download.
 
 ```sh
-tag=v26.12.24
-file="creatora-obs-companion-$tag-obs33.0-macos-arm64-experimental.tar.gz"
+tag=v26.12.28  # Substitute the actual package release tag.
+file="creatora-obs-companion-$tag-obs33.0-macos-arm64-experimental.pkg"
 digest=$(openssl dgst -sha256 -r "$file" | cut -d' ' -f1)
 printf '%s\n%s\n%s' "$tag" "$file" "$digest" |
   openssl dgst -sha256 -verify public.pem -signature "$file.sig"
