@@ -536,9 +536,10 @@ jobs:
           set -euo pipefail
           staging=$(mktemp -d "$RUNNER_TEMP/companion-verify.XXXXXX")
           pkgutil --expand-full companion/dist/*-macos-arm64-experimental.pkg "$staging/expanded"
-          grep -Fq 'install-location="/Library/Application Support/obs-studio/plugins"' "$staging/expanded/PackageInfo"
-          grep -Fq 'relocatable="false"' "$staging/expanded/PackageInfo"
-          bundle="$staging/expanded/Payload/creatora-obs-companion.plugin"
+          test "$(installer -dominfo -pkg companion/dist/*-macos-arm64-experimental.pkg)" = CurrentUserHomeDirectory
+          grep -Fq 'install-location="/Library/Application Support/obs-studio/plugins"' "$staging/expanded/Companion.pkg/PackageInfo"
+          grep -Fq 'relocatable="false"' "$staging/expanded/Companion.pkg/PackageInfo"
+          bundle="$staging/expanded/Companion.pkg/Payload/creatora-obs-companion.plugin"
           test -x "$bundle/Contents/MacOS/creatora-obs-companion"
           framework="$bundle/Contents/Frameworks/QtWebSockets.framework"
           tls="$bundle/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"

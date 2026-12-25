@@ -4,23 +4,25 @@
 
 Windows x64 is the primary platform. Stable releases also include experimental OBS 33 packages when their builds succeed. These require manual installation with OBS closed.
 
-- **macOS (Apple Silicon)** — Download the `macos-arm64-experimental.pkg` installer. Verify the download, quit OBS, then run the installer with administrator approval. It installs `creatora-obs-companion.plugin` in `/Library/Application Support/obs-studio/plugins/` for all users. The plugin uses ad hoc signing with hardened runtime. The installer has no Apple signature or notarization.
+- **macOS (Apple Silicon)** — Download the `macos-arm64-experimental.pkg` installer. Verify the download, quit OBS, then run the installer for your account. It installs `creatora-obs-companion.plugin` in `~/Library/Application Support/obs-studio/plugins/` for the current user. The plugin uses ad hoc signing with hardened runtime. The installer has no Apple signature or notarization.
 - **Linux x86_64** — Extract the `creatora-obs-companion` directory to `$XDG_DATA_HOME/obs-studio/plugins/` (normally `~/.local/share/obs-studio/plugins/`). The native build targets Ubuntu 26.04 and requires compatible Qt 6 WebSockets and FFmpeg libraries.
 
 Use the accompanying `.sha256` file to check the archive. Signed releases also provide detached RSA signatures (`.sig`) for every platform. See [package verification](RELEASING.md#release-package-signing). Native loading and pairing have not been verified on macOS and Linux. Automatic installation remains Windows-only.
 
 Native source plugin. The server API is specified separately in `docs/CODEX_SERVER_IMPLEMENTATION.md`; it must be implemented before pairing works.
 
-## Moving from the old Mac archive
+## Upgrading on macOS
 
-Keep a backup of your working plugin outside OBS. With OBS closed, move any existing `creatora-obs-companion.plugin` out of `~/Library/Application Support/obs-studio/plugins/` before using the system-wide installer. The installer leaves per-user copies and settings untouched. If you have an older Companion version, download the first installer directly from [GitHub Releases](https://github.com/Creatora-org/creatora-obs-companion/releases) because older update checks only recognize archives.
+Quit OBS and back up your working plugin outside OBS. The v26.12.28 installer placed the bundle in the system Library, where OBS 33.0.3 does not discover modern plugin bundles. If you linked that bundle into your user plugins folder, move the link out of that folder before installing the new per-user package. Your Companion settings are stored separately.
+
+If you have an older Companion version, download the first installer directly from [GitHub Releases](https://github.com/Creatora-org/creatora-obs-companion/releases) because older update checks only recognize archives.
 
 ## If macOS blocks Companion
 
 Check the installed bundle in Terminal with OBS closed.
 
 ```sh
-plugin="/Library/Application Support/obs-studio/plugins/creatora-obs-companion.plugin"
+plugin="$HOME/Library/Application Support/obs-studio/plugins/creatora-obs-companion.plugin"
 codesign --verify --deep --strict --verbose=2 "$plugin"
 codesign --display --verbose=4 "$plugin" 2>&1 | grep Signature
 ```

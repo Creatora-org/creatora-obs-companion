@@ -74,7 +74,7 @@ def package(platform, build, version, output, arch=None):
             payload = Path(temp) / "payload"
             destination = "/Library/Application Support/obs-studio/plugins"
             bundle = mac_bundle(payload, binaries[0], version, arch)
-            # Never relocate upgrades into a user's old manually installed copy.
+            # OBS 33 discovers modern bundles under the current user's Library.
             components = Path(temp) / "components.plist"
             components.write_bytes(plistlib.dumps([{
                 "RootRelativeBundlePath": str(bundle.relative_to(payload)),
@@ -83,11 +83,28 @@ def package(platform, build, version, output, arch=None):
                 "BundleOverwriteAction": "upgrade",
                 "BundleHasStrictIdentifier": True,
             }]))
+            component = Path(temp) / "Companion.pkg"
             subprocess.run([
                 "pkgbuild", "--root", str(payload), "--install-location", destination,
                 "--component-plist", str(components), "--ownership", "recommended",
                 "--identifier", "org.creatora.obs-companion.pkg", "--version", version,
-                str(archive),
+                str(component),
+            ], check=True)
+            distribution = Path(temp) / "Distribution.xml"
+            distribution.write_text("""<installer-gui-script minSpecVersion="2">
+  <title>Creatora OBS Companion</title>
+  <options customize="never" hostArchitectures="arm64"/>
+  <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>
+  <choices-outline><line choice="companion"/></choices-outline>
+  <choice id="companion" visible="false">
+    <pkg-ref id="org.creatora.obs-companion.pkg"/>
+  </choice>
+  <pkg-ref id="org.creatora.obs-companion.pkg">Companion.pkg</pkg-ref>
+</installer-gui-script>
+""", encoding="utf-8")
+            subprocess.run([
+                "productbuild", "--distribution", str(distribution),
+                "--package-path", temp, str(archive),
             ], check=True)
         else:
             root = Path(temp) / PLUGIN
