@@ -403,7 +403,7 @@ jobs:
           import json, os, subprocess
 
           runner = os.environ["HOSTED_MAC"]
-          labels = ["self-hosted", "macOS", "ARM64"]
+          labels = ["self-hosted", "macOS", "ARM64", "obs-sdk-26"]
           repository = os.environ["GITHUB_REPOSITORY"]
           org, repo = repository.split("/")
 
@@ -479,6 +479,14 @@ jobs:
           path: obs-studio
           submodules: recursive
           persist-credentials: false
+      - name: Verify macOS build tools
+        run: |
+          test "$(uname -m)" = "arm64"
+          xcodebuild -version
+          cmake --version
+          python3 --version
+          xcrun --sdk macosx --show-sdk-version
+          test "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -ge 26
       - name: Install Qt WebSockets
         uses: jurplel/install-qt-action@v4
         with:
@@ -487,13 +495,10 @@ jobs:
           target: desktop
           arch: clang_64
           modules: qtwebsockets
-          cache: true
-      - name: Verify macOS SDK
-        run: |
-          test "$(uname -m)" = "arm64"
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
-          test "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -ge 26
+          # setup-python's macOS distributions expect the hosted /Users/runner layout.
+          setup-python: ${{ runner.environment == 'github-hosted' }}
+          dir: ${{ runner.temp }}
+          cache: ${{ runner.environment == 'github-hosted' }}
       - name: Configure OBS development libraries
         working-directory: obs-studio
         run: |
