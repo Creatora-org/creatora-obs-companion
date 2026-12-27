@@ -91,6 +91,16 @@ QString creatoraPluginPath();
 #endif
 
 namespace {
+#if defined(Q_OS_WIN)
+constexpr auto devicePlatform = "Windows";
+#elif defined(Q_OS_MACOS)
+constexpr auto devicePlatform = "macOS";
+#elif defined(Q_OS_LINUX)
+constexpr auto devicePlatform = "Linux";
+#else
+constexpr auto devicePlatform = "Unknown";
+#endif
+
 #ifndef Q_OS_WIN
 #if defined(Q_OS_MACOS) && defined(Q_PROCESSOR_ARM_64)
 constexpr auto nativePlatform = "macos-arm64";
@@ -1255,6 +1265,7 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
                     QJsonObject info{{"type", "device.info"}, {"index", offset / 4},
                                      {"last", offset + 4 >= plugins.size()},
                                      {"companion_version", QStringLiteral(CREATORA_PLUGIN_VERSION)},
+                                     {"platform", QString::fromLatin1(devicePlatform)},
                                      {"obs_version", QString::fromUtf8(obs_get_version_string())},
                                      {"plugins", names}};
                     socket_.sendTextMessage(QString::fromUtf8(QJsonDocument(info).toJson(QJsonDocument::Compact)));
