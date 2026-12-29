@@ -190,6 +190,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
         with:
+          retention-days: 1
           name: creatora-obs-companion-obs${{ matrix.obs_version }}-windows-x64
           path: companion/dist/*
           if-no-files-found: error
@@ -566,6 +567,7 @@ jobs:
       - name: Upload experimental artifact
         uses: actions/upload-artifact@v6
         with:
+          retention-days: 1
           name: creatora-obs-companion-macos-arm64-experimental
           path: companion/dist/*
           if-no-files-found: error
@@ -666,6 +668,7 @@ jobs:
       - name: Upload experimental artifact
         uses: actions/upload-artifact@v6
         with:
+          retention-days: 1
           name: creatora-obs-companion-linux-experimental
           path: companion/dist/*
           if-no-files-found: error
