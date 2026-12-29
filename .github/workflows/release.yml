@@ -2,16 +2,14 @@ name: Build and release OBS Companion
 
 on:
   push:
-    branches: [main]
     tags: ['v*.*.*', 't*.*.*']
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: obs-companion-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  cancel-in-progress: false
 
 env:
   OBS_VERSION: '33.0.1'
@@ -19,6 +17,7 @@ env:
 
 jobs:
   windows-x64:
+    if: github.event.created
     name: Windows x64 / OBS ${{ matrix.obs_version }}
     runs-on: windows-2022
     timeout-minutes: 120
@@ -387,7 +386,7 @@ jobs:
             --repo Creatora-org/creatora-releases --clobber
 
   select-macos-runner:
-    if: github.ref_type != 'tag' || startsWith(github.ref_name, 'v')
+    if: github.event.created && startsWith(github.ref_name, 'v')
     runs-on: ubuntu-24.04
     permissions: {}
     outputs:
@@ -572,7 +571,7 @@ jobs:
           if-no-files-found: error
 
   linux:
-    if: github.ref_type != 'tag' || startsWith(github.ref_name, 'v')
+    if: github.event.created && startsWith(github.ref_name, 'v')
     name: Linux x86_64 / OBS 33 (experimental)
     runs-on: ubuntu-26.04
     timeout-minutes: 120
