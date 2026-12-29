@@ -1,5 +1,6 @@
 #include "viewer-login.hpp"
 #include <QMenu>
+#include <QMessageBox>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -60,7 +61,7 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
     login_ = new QPushButton(this);
     logout_ = new QPushButton("Sign out", this);
     buttons->addWidget(login_, 1);
-    if (chat) {
+    if (chat && !webYouTube_) {
         auto *mod = new QPushButton("Chat access", this);
         auto *menu = new QMenu(mod);
         if (twitch) menu->addAction("Send messages", this, [this] { begin(false, true); });
@@ -83,13 +84,53 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
         if (!busy_ && !app_.isEmpty()) begin();
     });
     connect(logout_, &QPushButton::clicked, this, [this] {
-        if (!store_(key_, {})) { message_->setText("Could not remove the saved login."); message_->show(); return; }
-        saved_ = {};
-        blocked_ = false;
-        finish("Signed out on this profile.");
-        emit changed();
+        forgetLogin("Signed out on this profile.");
     });
+    if (webYouTube_) {
+        revoke_ = new QPushButton("Revoke Google access", this);
+        layout->addWidget(revoke_);
+        connect(revoke_, &QPushButton::clicked, this, [this] {
+            const int run = generation_;
+            if (QMessageBox::question(this, "Revoke Google access",
+                    "Revoke Creatora’s Google permissions for this account, including other profiles? "
+                    "This removes the saved login here. Delete dashboard data separately in Creatora.",
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
+                generation_ != run || busy_) return;
+            busy_ = true;
+            renew_.stop();
+            login_->setEnabled(false);
+            logout_->setEnabled(false);
+            revoke_->setEnabled(false);
+            QNetworkRequest request(QUrl("https://creatora.org/api/obs-companion/v1/youtube/token"));
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+            request.setTransferTimeout(15000);
+            const QJsonObject grant{{"grant_type", "revoke"}, {"refresh_token", saved_["refresh"].toString()}};
+            auto *reply = network_.post(request, QJsonDocument(grant).toJson(QJsonDocument::Compact));
+            connect(reply, &QNetworkReply::finished, this, [this, reply, run] {
+                reply->deleteLater();
+                if (generation_ != run) return;
+                if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 204)
+                    forgetLogin("Google access revoked.");
+                else finish("Revocation not confirmed. Retry or remove Creatora in Google Account → Connections.");
+            });
+        });
+    }
     setEnabled(false);
+}
+
+void ViewerLogin::forgetLogin(const QString &message)
+{
+    if (!store_(key_, {})) {
+        blocked_ = true;
+        finish("Could not erase the saved login. Retry Sign out.");
+        emit changed();
+        return;
+    }
+    saved_ = {};
+    blocked_ = false;
+    finish(message);
+    emit changed();
 }
 
 bool ViewerLogin::canSend() const
@@ -106,7 +147,7 @@ bool ViewerLogin::moderationGranted() const
 {
     const auto granted = saved_["scopes"].toArray();
     return twitch_ ? granted.contains("moderator:manage:chat_messages") && granted.contains("moderator:manage:banned_users")
-                   : granted.contains("https://www.googleapis.com/auth/youtube.force-ssl");
+                   : !webYouTube_ && granted.contains("https://www.googleapis.com/auth/youtube.force-ssl");
 }
 
 void ViewerLogin::load(const QString &key, const QJsonObject &saved)
@@ -116,6 +157,7 @@ void ViewerLogin::load(const QString &key, const QJsonObject &saved)
     blocked_ = false;
     setEnabled(!key.isEmpty() && !app_.isEmpty());
     const auto granted = saved["scopes"].toArray();
+    if (webYouTube_ && granted.size() != 1) blocked_ = true;
     for (const auto &scope : scopes_)
         if (!granted.contains(scope) && (twitch_ || !moderationGranted())) blocked_ = true;
     if (app_.isEmpty() || saved["client_id"] != app_["client_id"]) blocked_ = true;
@@ -148,6 +190,10 @@ void ViewerLogin::finish(const QString &message)
     login_->setText(saved_.isEmpty() ? "Sign in with " + provider_ : "Reconnect " + provider_);
     logout_->setVisible(!saved_.isEmpty());
     logout_->setEnabled(true);
+    if (revoke_) {
+        revoke_->setVisible(!saved_.isEmpty() && saved_["client_id"] == app_["client_id"]);
+        revoke_->setEnabled(true);
+    }
     message_->setText(message);
     message_->setVisible(!message.isEmpty());
     schedule();
@@ -155,7 +201,7 @@ void ViewerLogin::finish(const QString &message)
 
 QStringList ViewerLogin::requestedScopes(bool moderate) const
 {
-    if (!moderate) return scopes_;
+    if (!moderate || webYouTube_) return scopes_;
     if (!twitch_) return {"https://www.googleapis.com/auth/youtube.force-ssl"};
     return scopes_ + QStringList{"moderator:manage:chat_messages", "moderator:manage:banned_users"};
 }
@@ -192,9 +238,9 @@ void ViewerLogin::begin(bool moderate, bool write)
     if (webYouTube_) {
         endpoint = "https://creatora.org/api/obs-companion/v1/youtube/start?";
         params = {{"state", state_}, {"challenge", QString::fromLatin1(challenge)}};
-        if (moderate) params.insert("moderate", "1");
     }
     logout_->setEnabled(false);
+    if (revoke_) revoke_->setEnabled(false);
     login_->setText("Cancel sign-in");
     message_->setText("Complete " + provider_ + " sign-in in your browser.");
     message_->show();
@@ -258,6 +304,7 @@ void ViewerLogin::exchange(const QString &code)
     renew_.stop();
     login_->setEnabled(false);
     logout_->setEnabled(false);
+    if (revoke_) revoke_->setEnabled(false);
     QMap<QString, QString> fields{{"client_id", app_["client_id"].toString()}};
     if (!twitch_ && !webYouTube_) fields.insert("client_secret", app_["client_secret"].toString());
     if (renewing) {
@@ -289,6 +336,10 @@ void ViewerLogin::exchange(const QString &code)
         const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto data = QJsonDocument::fromJson(reply->readAll()).object();
         if (http != 200) {
+            if (webYouTube_ && renewing && http == 400 && data["expired"].toBool()) {
+                forgetLogin("Google access expired or was revoked. Sign in again.");
+                return;
+            }
             const bool retry = renewing && (!http || http == 429 || http >= 500);
             if (renewing && !retry) blocked_ = true;
             QString reason = provider_ + " authorization failed (HTTP " + QString::number(http) + ").";

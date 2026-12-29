@@ -19,6 +19,11 @@
 #include <QStackedWidget>
 
 namespace {
+#ifdef CREATORA_YOUTUBE_DESKTOP_ID
+constexpr bool youtubeReadOnly = false;
+#else
+constexpr bool youtubeReadOnly = true;
+#endif
 QPixmap icon(bool twitch)
 {
     QPixmap image(48, 48);
@@ -165,7 +170,7 @@ QWidget *ChatDock::composer(QWidget *parent)
     layout->addLayout(row);
     target_ = new QComboBox(box);
     target_->addItem(icon(true), "Twitch");
-    target_->addItem(icon(false), "YouTube");
+    if (!youtubeReadOnly) target_->addItem(icon(false), "YouTube");
     target_->setToolTip("Send to one chat");
     input_ = new QLineEdit(box);
     input_->setPlaceholderText("Send a message…");
@@ -174,11 +179,17 @@ QWidget *ChatDock::composer(QWidget *parent)
     row->addWidget(input_, 1);
     row->addWidget(send_);
     connect(this, &QTabWidget::currentChanged, this, [this](int index) {
-        if (index > 0) target_->setCurrentIndex(index - 1);
+        const bool readOnly = youtubeReadOnly && index == 2;
+        input_->setEnabled(!readOnly);
+        send_->setEnabled(!readOnly && !input_->isReadOnly());
+        target_->setVisible(!readOnly);
+        input_->setPlaceholderText(readOnly ? "YouTube is read-only" : "Send a message…");
+        if (index > 0 && !readOnly) target_->setCurrentIndex(index - 1);
         target_->setEnabled(index == 0 && send_->isEnabled());
     });
     connect(input_, &QLineEdit::returnPressed, send_, &QPushButton::click);
     connect(send_, &QPushButton::clicked, this, [this] {
+        if (youtubeReadOnly && currentIndex() == 2) return;
         const auto text = input_->text().trimmed();
         if (text.isEmpty()) return;
         const int limit = target_->currentIndex() == 0 ? 500 : 200;
@@ -201,7 +212,7 @@ void ChatDock::sent(const QString &error)
     if (error.isEmpty()) input_->clear();
     error_->setText(error);
     error_->setVisible(!error.isEmpty());
-    send_->setEnabled(true);
+    send_->setEnabled(!youtubeReadOnly || currentIndex() != 2);
     target_->setEnabled(currentIndex() == 0);
     input_->setReadOnly(false);
 }
@@ -318,7 +329,7 @@ void ChatDock::render(const Message &m)
 {
     if (!visible(m)) return;
     auto html = prefix(m.platform, m.time, options_["timestamps"].toBool(true));
-    if (mod_->isChecked() && !m.id.isEmpty()) {
+    if (mod_->isChecked() && !m.id.isEmpty() && (!youtubeReadOnly || m.platform == "Twitch")) {
         const auto key = QString::number(m.serial);
         auto control = [&](const QString &action, const QString &label) {
             html += "<a href='" + action + ":" + key + "' title='" + label + "'>" +
@@ -407,7 +418,7 @@ void ChatDock::clearHistory()
     history_.clear();
     badges_.clear();
     sent({});
-    if (target_) target_->setCurrentIndex(qMax(0, currentIndex() - 1));
+    if (target_) target_->setCurrentIndex(youtubeReadOnly ? 0 : qMax(0, currentIndex() - 1));
     mod_->setChecked(false);
     redraw();
 }

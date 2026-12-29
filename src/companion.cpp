@@ -11,6 +11,7 @@
 #include <QDir>
 #include "companion-applications.hpp"
 #include <obs.h>
+#include "plugin-inventory.hpp"
 #include <obs-frontend-api.h>
 #include <util/platform.h>
 #include <util/config-file.h>
@@ -1246,28 +1247,22 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
             applications_->setRemoteConnected(features_.contains("Applications") && grantedPermissions_.contains(QJsonValue(QStringLiteral("application.manage"))));
             setStatus("Connected");
             if (payload.value("device_info").toBool()) {
-                QStringList plugins;
-                obs_find_modules2([](void *data, const obs_module_info2 *info) {
-                    if (info->name && *info->name)
-                        static_cast<QStringList *>(data)->append(QString::fromUtf8(info->name));
-                }, &plugins);
-                obs_enum_modules([](void *data, obs_module_t *module) {
-                    const char *name = obs_get_module_file_name(module);
-                    if (name && *name)
-                        static_cast<QStringList *>(data)->append(QFileInfo(QString::fromUtf8(name)).completeBaseName());
-                }, &plugins);
-                plugins.removeDuplicates();
-                plugins.sort();
+                char *config = creatoraModuleConfigPath("../../plugin_manager/modules.json");
+                const auto inventory = PluginInventory::collect(config ? QDir::cleanPath(QString::fromUtf8(config)) : QString{});
+                bfree(config);
+                const auto plugins = inventory.keys();
                 for (int offset = 0; offset < qMax(1, int(plugins.size())); offset += 4) {
-                    QJsonArray names;
-                    for (int i = offset; i < qMin(offset + 4, int(plugins.size())); ++i)
+                    QJsonArray names, details;
+                    for (int i = offset; i < qMin(offset + 4, int(plugins.size())); ++i) {
                         names.append(plugins.at(i));
+                        details.append(inventory.value(plugins.at(i)));
+                    }
                     QJsonObject info{{"type", "device.info"}, {"index", offset / 4},
                                      {"last", offset + 4 >= plugins.size()},
                                      {"companion_version", QStringLiteral(CREATORA_PLUGIN_VERSION)},
                                      {"platform", QString::fromLatin1(devicePlatform)},
                                      {"obs_version", QString::fromUtf8(obs_get_version_string())},
-                                     {"plugins", names}};
+                                     {"plugins", names}, {"plugin_details", details}};
                     socket_.sendTextMessage(QString::fromUtf8(QJsonDocument(info).toJson(QJsonDocument::Compact)));
                 }
             }

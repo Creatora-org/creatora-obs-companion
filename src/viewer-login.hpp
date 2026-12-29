@@ -29,7 +29,7 @@ private:
     QStringList scopes_;
     Store store_;
     QJsonObject app_, saved_;
-    QPushButton *login_, *logout_;
+    QPushButton *login_, *logout_, *revoke_ = nullptr;
     QLabel *message_;
     QNetworkAccessManager network_;
     QTcpServer listener_;
@@ -44,4 +44,5 @@ private:
     void exchange(const QString &code);
     void finish(const QString &message);
     void schedule();
+    void forgetLogin(const QString &message);
 };

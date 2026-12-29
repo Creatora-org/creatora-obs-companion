@@ -87,6 +87,7 @@ add_library(creatora-obs-companion MODULE
   src/live-viewer.cpp
   src/live-viewer.hpp
   src/companion.hpp
+  src/plugin-inventory.hpp
   src/companion-io.cpp
   src/companion-io.hpp
   src/companion-applications.cpp
