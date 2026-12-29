@@ -39,7 +39,7 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
     : QWidget(parent), twitch_(twitch), provider_(twitch ? "Twitch" : "YouTube"), store_(std::move(store))
 {
     if (twitch) {
-        app_.insert("client_id", "1pv3t6yyrjxiu3vi8b4mhoh165fe5j");
+        app_.insert("client_id", "59aovwtb29wwelsvqq0o3gqhpegp2i");
         if (chat) scopes_ << "user:read:chat";
         if (events) scopes_ << "moderator:read:followers" << "channel:read:subscriptions"
                             << "bits:read" << "channel:read:redemptions";
