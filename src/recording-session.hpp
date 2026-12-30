@@ -8,6 +8,15 @@
 
 QStringList recordingEncoders(obs_encoder_type type);
 
+inline QJsonObject recordingVideoTrack(QJsonObject track, const QJsonObject &defaults)
+{
+    if (track["useDefaults"].toBool()) {
+        for (const auto key : {"encoder", "kbps", "height", "divisor", "options"})
+            if (defaults.contains(key)) track[key] = defaults[key];
+    }
+    return track;
+}
+
 class RecordingSession final {
 public:
     static constexpr int maxAudioTracks = 10;

@@ -210,11 +210,55 @@ static bool record(const QString &folder, const QString &encoder, bool pause)
     const bool remote = QCoreApplication::arguments().contains("--chapter-request");
     if (remote && !requestChapter("{}", "not_recording")) return false;
     RecordingSession session;
-    const auto error = session.start({{"folder", folder}, {"video", tracks}, {"audio", mixes},
-                                      {"saveStorage", storage}});
+    const bool defaults = QCoreApplication::arguments().contains("--profile-defaults");
+    QJsonObject profile{{"folder", folder}, {"saveStorage", storage}};
+    if (defaults) {
+        profile["videoDefaults"] = QJsonObject{{"encoder", encoder}, {"kbps", 6500}, {"height", 480},
+                                               {"divisor", 1}, {"options", QJsonObject{{"keyint_sec", 3}}}};
+        if (encoder == "obs_x264" || encoder == "obs_nvenc_av1_tex") {
+            auto redTrack = tracks[2].toObject();
+            redTrack["options"] = encoder == "obs_x264"
+                ? QJsonObject{{"rate_control", "CRF"}, {"crf", 21}, {"preset", "veryfast"}}
+                : QJsonObject{{"rate_control", "CQP"}, {"cqp", 21}, {"preset", "p4"}};
+            tracks[2] = redTrack;
+        }
+        profile["audioKbps"] = 160;
+        auto program = tracks.first().toObject();
+        program["useDefaults"] = true;
+        program.remove("encoder");
+        tracks[0] = program;
+        auto custom = mixes[1].toObject();
+        custom["kbps"] = 256;
+        mixes[1] = custom;
+    }
+    profile["video"] = tracks;
+    profile["audio"] = mixes;
+    const auto error = session.start(profile);
     if (!error.isEmpty()) {
         qWarning() << error << recordingEncoders(OBS_ENCODER_VIDEO);
         return false;
+    }
+    if (defaults) {
+        auto bitrate = [](obs_encoder_t *encoder) {
+            OBSDataAutoRelease settings = obs_encoder_get_settings(encoder);
+            return obs_data_get_int(settings, "bitrate");
+        };
+        auto *program = obs_output_get_video_encoder2(session.output, 0);
+        auto *sceneTrack = obs_output_get_video_encoder2(session.output, 1);
+        OBSDataAutoRelease primary = obs_encoder_get_settings(program);
+        OBSDataAutoRelease custom = obs_encoder_get_settings(obs_output_get_video_encoder2(session.output, 2));
+        if (obs_data_get_int(primary, "keyint_sec") != 3) return false;
+        if (encoder == "obs_nvenc_av1_tex" && (QByteArray(obs_data_get_string(custom, "rate_control")) != "CQP" ||
+            obs_data_get_int(custom, "cqp") != 21 || QByteArray(obs_data_get_string(custom, "preset")) != "p4"))
+            return false;
+        if (encoder == "obs_x264" && (QByteArray(obs_data_get_string(custom, "rate_control")) != "CRF" ||
+            obs_data_get_int(custom, "crf") != 21 || QByteArray(obs_data_get_string(custom, "preset")) != "veryfast"))
+            return false;
+        if (obs_encoder_get_height(program) != 480 || bitrate(program) != 6500 ||
+            obs_encoder_get_height(sceneTrack) != 720 || bitrate(sceneTrack) != 12000 ||
+            bitrate(obs_output_get_audio_encoder(session.output, 0)) != 160 ||
+            bitrate(obs_output_get_audio_encoder(session.output, 1)) != 256) return false;
+        qInfo() << "Verified profile defaults and independent video and audio overrides";
     }
     if (switchScenes) {
         tones(low, high, 60);

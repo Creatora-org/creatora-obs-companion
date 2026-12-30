@@ -7,6 +7,7 @@
 #include <functional>
 
 class QLabel;
+class QAction;
 class QActionGroup;
 class QPushButton;
 
@@ -30,7 +31,8 @@ private:
     QStringList scopes_;
     Store store_;
     QJsonObject app_, saved_;
-    QPushButton *login_, *logout_, *revoke_ = nullptr;
+    QPushButton *login_, *account_;
+    QAction *revoke_ = nullptr;
     QActionGroup *access_ = nullptr;
     QLabel *message_;
     QNetworkAccessManager network_;

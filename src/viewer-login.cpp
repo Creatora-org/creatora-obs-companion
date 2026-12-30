@@ -61,10 +61,11 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
     auto *buttons = new QHBoxLayout;
     layout->addLayout(buttons);
     login_ = new QPushButton(this);
-    logout_ = new QPushButton("Sign out", this);
-    buttons->addWidget(login_, 1);
+    account_ = new QPushButton(webYouTube_ ? "Account" : "Sign out", this);
+    buttons->addWidget(login_, 4);
     if (chat) {
         auto *mod = new QPushButton("Chat access", this);
+        mod->setAccessibleName(provider_ + " chat access");
         auto *menu = new QMenu(mod);
         access_ = new QActionGroup(menu);
         auto option = [&](const QString &id, const QString &label, bool moderate, bool write, bool raid = false) {
@@ -72,8 +73,13 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
             access_->addAction(action);
             action->setCheckable(true);
             action->setData(id);
-            connect(action, &QAction::toggled, mod, [mod, label](bool checked) {
-                if (checked) mod->setText("Chat access\n" + label);
+            QString summary = write ? "Chat" : "Read only";
+            if (moderate) summary += " + moderation";
+            if (raid) summary += " + raids";
+            connect(action, &QAction::toggled, mod, [mod, label, summary](bool checked) {
+                if (!checked) return;
+                mod->setText(summary);
+                mod->setToolTip("Chat access · " + label);
             });
             connect(action, &QAction::triggered, this, [this, id, moderate, write, raid] {
                 if (key_.isEmpty() || busy_) return;
@@ -90,9 +96,9 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
             option("moderate-raid", "Send messages, moderate and raid", true, true, true);
         }
         mod->setMenu(menu);
-        buttons->addWidget(mod);
+        buttons->addWidget(mod, 5);
     }
-    buttons->addWidget(logout_);
+    buttons->addWidget(account_, 3);
     message_ = new QLabel(this);
     message_->setTextFormat(Qt::PlainText);
     message_->setWordWrap(true);
@@ -108,15 +114,18 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
         if (access_ && access_->checkedAction()) access_->checkedAction()->trigger();
         else begin();
     });
-    connect(logout_, &QPushButton::clicked, this, [this] {
-        forgetLogin("Signed out on this profile.");
-    });
-    if (webYouTube_) {
-        revoke_ = new QPushButton("Revoke Google access", this);
-        layout->addWidget(revoke_);
-        connect(revoke_, &QPushButton::clicked, this, [this] {
+    auto signOut = [this] { forgetLogin("Signed out on this profile."); };
+    if (!webYouTube_) {
+        connect(account_, &QPushButton::clicked, this, signOut);
+    } else {
+        auto *menu = new QMenu(account_);
+        account_->setMenu(menu);
+        menu->addAction("Sign out", this, signOut);
+        menu->addSeparator();
+        revoke_ = menu->addAction("Revoke YouTube access");
+        connect(revoke_, &QAction::triggered, this, [this] {
             const int run = generation_;
-            if (QMessageBox::question(this, "Revoke Google access",
+            if (QMessageBox::question(this, "Revoke YouTube access",
                     "Revoke Creatora’s Google permissions for this account, including other profiles? "
                     "This removes the saved login here. Delete dashboard data separately in Creatora.",
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
@@ -125,7 +134,7 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
             if (access_) access_->setEnabled(false);
             renew_.stop();
             login_->setEnabled(false);
-            logout_->setEnabled(false);
+            account_->setEnabled(false);
             revoke_->setEnabled(false);
             QNetworkRequest request(QUrl("https://creatora.org/api/obs-companion/v1/youtube/token"));
             request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
@@ -181,8 +190,9 @@ void ViewerLogin::load(const QString &key, const QJsonObject &saved, const QStri
     key_ = key;
     saved_ = saved;
     if (access_) {
+        const auto defaultMode = twitch_ ? "moderate-raid" : "moderate";
         for (auto *action : access_->actions())
-            if (action->data() == "moderate") action->setChecked(true);
+            if (action->data().toString() == defaultMode) action->setChecked(true);
         for (auto *action : access_->actions())
             if (action->data().toString() == access) action->setChecked(true);
     }
@@ -221,8 +231,8 @@ void ViewerLogin::finish(const QString &message)
     if (access_) access_->setEnabled(true);
     login_->setEnabled(true);
     login_->setText(saved_.isEmpty() ? "Sign in with " + provider_ : "Reconnect " + provider_);
-    logout_->setVisible(!saved_.isEmpty());
-    logout_->setEnabled(true);
+    account_->setVisible(!saved_.isEmpty());
+    account_->setEnabled(true);
     if (revoke_) {
         revoke_->setVisible(!saved_.isEmpty() && saved_["client_id"] == app_["client_id"]);
         revoke_->setEnabled(true);
@@ -276,7 +286,7 @@ void ViewerLogin::begin(bool moderate, bool write, bool raid)
         params = {{"state", state_}, {"challenge", QString::fromLatin1(challenge)}};
         if (moderate) params.insert("moderate", "1");
     }
-    logout_->setEnabled(false);
+    account_->setEnabled(false);
     if (revoke_) revoke_->setEnabled(false);
     login_->setText("Cancel sign-in");
     message_->setText("Complete " + provider_ + " sign-in in your browser.");
@@ -341,7 +351,7 @@ void ViewerLogin::exchange(const QString &code)
     if (access_) access_->setEnabled(false);
     renew_.stop();
     login_->setEnabled(false);
-    logout_->setEnabled(false);
+    account_->setEnabled(false);
     if (revoke_) revoke_->setEnabled(false);
     QMap<QString, QString> fields{{"client_id", app_["client_id"].toString()}};
     if (!twitch_ && !webYouTube_) fields.insert("client_secret", app_["client_secret"].toString());

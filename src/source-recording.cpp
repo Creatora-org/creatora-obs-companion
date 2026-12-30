@@ -1,5 +1,6 @@
 #include "source-recording.hpp"
 #include "recording-session.hpp"
+#include "recording-encoder.hpp"
 #include <util/config-file.h>
 #include <QCheckBox>
 #include <QComboBox>
@@ -46,7 +47,7 @@ QJsonObject defaultProfile()
 {
     return {{"folder", QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)},
             {"video", QJsonArray{QJsonObject{{"name", "Program"}, {"source", "program"},
-                                             {"encoder", preferredEncoder()}}}},
+                                             {"encoder", preferredEncoder()}, {"useDefaults", true}}}},
             {"audio", QJsonArray{QJsonObject{{"mixer", 0}, {"name", "Mix 1"}}}}};
 }
 
@@ -61,7 +62,7 @@ bool appendSource(void *context, obs_source_t *source)
 void setVideoItem(QListWidgetItem *item, const QJsonObject &track, bool blankWhenHidden)
 {
     const bool program = track["source"].toString() == "program";
-    item->setText(track["name"].toString());
+    item->setText(track["name"].toString() + (track["useDefaults"].toBool() ? " · Profile defaults" : " · Custom"));
     item->setData(Qt::UserRole, track);
     item->setFlags(item->flags().setFlag(Qt::ItemIsUserCheckable, !program));
     if (program) item->setData(Qt::CheckStateRole, QVariant());
@@ -70,7 +71,70 @@ void setVideoItem(QListWidgetItem *item, const QJsonObject &track, bool blankWhe
                              : "Check to save storage by recording black frames when hidden on Program.");
 }
 
-void editTrack(QListWidget *list, QListWidgetItem *item)
+QComboBox *audioBitrate(int value, bool allowDefault)
+{
+    auto *rate = new QComboBox;
+    if (allowDefault) rate->addItem("Profile default", 0);
+    for (int kbps : {64, 96, 128, 160, 192, 224, 256, 320})
+        rate->addItem(QString("%1 kbps").arg(kbps), kbps);
+    rate->setCurrentIndex(rate->findData(value));
+    return rate;
+}
+
+auto videoFields(QFormLayout *form, const QJsonObject &previous)
+{
+    auto *encoder = new QComboBox;
+    for (const auto &id : recordingEncoders(OBS_ENCODER_VIDEO)) {
+        const auto key = id.toUtf8();
+        encoder->addItem(QString("%1 (%2)").arg(QString::fromUtf8(obs_encoder_get_display_name(key.constData())),
+                                                 QString::fromUtf8(obs_get_encoder_codec(key.constData()))), id);
+    }
+    encoder->setCurrentIndex(encoder->findData(previous["encoder"].toString(preferredEncoder())));
+    encoder->setPlaceholderText("Select encoder");
+    form->addRow("Encoder", encoder);
+    auto *kbps = new QSpinBox;
+    kbps->setRange(100, 500000);
+    kbps->setValue(previous["kbps"].toInt(12000));
+    kbps->setSuffix(" kbps");
+    form->addRow("Bitrate target", kbps);
+    auto *advanced = new QPushButton;
+    form->addRow("Rate control", advanced);
+    // Keep an independent draft for each encoder while this editor is open.
+    constexpr int optionsRole = Qt::UserRole + 1;
+    encoder->setItemData(encoder->currentIndex(), previous["options"].toObject(), optionsRole);
+    auto refreshOptions = [=] {
+        const auto options = encoder->currentData(optionsRole).toJsonObject();
+        const auto mode = options["rate_control"].toString("Automatic");
+        advanced->setEnabled(encoder->currentIndex() >= 0);
+        advanced->setText(mode + " · Advanced…");
+        kbps->setEnabled(!QStringList{"CRF", "CQP", "ICQ", "CQVBR", "LOSSLESS"}.contains(mode.toUpper()));
+    };
+    QObject::connect(encoder, &QComboBox::currentIndexChanged, advanced, refreshOptions);
+    QObject::connect(advanced, &QPushButton::clicked, advanced, [=] {
+        auto options = encoder->currentData(optionsRole).toJsonObject();
+        if (editRecordingEncoder(advanced, encoder->currentData().toByteArray(), options)) {
+            encoder->setItemData(encoder->currentIndex(), options, optionsRole);
+            refreshOptions();
+        }
+    });
+    refreshOptions();
+    auto *size = new QComboBox;
+    size->addItem("Original", 0);
+    for (int h : {480, 720, 1080, 1440, 2160}) size->addItem(QString::number(h) + "p", h);
+    size->setCurrentIndex(size->findData(previous["height"].toInt()));
+    form->addRow("Height (keep aspect)", size);
+    auto *fps = new QSpinBox;
+    fps->setRange(1, 16);
+    fps->setValue(previous["divisor"].toInt(1));
+    form->addRow("OBS frame rate divided by", fps);
+    return [=] {
+        return QJsonObject{{"encoder", encoder->currentData().toString()}, {"kbps", kbps->value()},
+                           {"options", encoder->currentData(optionsRole).toJsonObject()},
+                           {"height", size->currentData().toInt()}, {"divisor", fps->value()}};
+    };
+}
+
+void editTrack(QListWidget *list, QListWidgetItem *item, const QJsonObject &defaults)
 {
     const auto previous = item ? item->data(Qt::UserRole).toJsonObject() : QJsonObject{};
     QDialog dialog(list);
@@ -86,34 +150,21 @@ void editTrack(QListWidget *list, QListWidgetItem *item)
     auto *name = new QLineEdit(previous["name"].toString());
     name->setPlaceholderText("Use source name");
     form->addRow("Track name", name);
-    auto *encoder = new QComboBox;
-    for (const auto &id : recordingEncoders(OBS_ENCODER_VIDEO)) {
-        const auto key = id.toUtf8();
-        encoder->addItem(QString("%1 (%2)").arg(QString::fromUtf8(obs_encoder_get_display_name(key.constData())),
-                                                 QString::fromUtf8(obs_get_encoder_codec(key.constData()))), id);
-    }
-    encoder->setCurrentIndex(encoder->findData(previous["encoder"].toString(preferredEncoder())));
-    encoder->setPlaceholderText("Select encoder");
-    form->addRow("Encoder", encoder);
-    auto *kbps = new QSpinBox;
-    kbps->setRange(100, 500000);
-    kbps->setValue(previous["kbps"].toInt(12000));
-    kbps->setSuffix(" kbps");
-    form->addRow("Bitrate target", kbps);
-    auto *size = new QComboBox;
-    size->addItem("Original", 0);
-    for (int h : {480, 720, 1080, 1440, 2160}) size->addItem(QString::number(h) + "p", h);
-    size->setCurrentIndex(size->findData(previous["height"].toInt()));
-    form->addRow("Height (keep aspect)", size);
-    auto *fps = new QSpinBox;
-    fps->setRange(1, 16);
-    fps->setValue(previous["divisor"].toInt(1));
-    form->addRow("OBS frame rate divided by", fps);
+    auto *inherit = new QCheckBox("Use profile defaults");
+    inherit->setChecked(!item || previous["useDefaults"].toBool());
+    form->addRow(inherit);
+    auto *custom = new QWidget;
+    auto *customForm = new QFormLayout(custom);
+    customForm->setContentsMargins(0, 0, 0, 0);
+    const auto values = videoFields(customForm, inherit->isChecked() ? defaults : previous);
+    custom->setVisible(!inherit->isChecked());
+    QObject::connect(inherit, &QCheckBox::toggled, custom, &QWidget::setHidden);
+    form->addRow(custom);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
     form->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        if (source->currentIndex() < 0 || encoder->currentIndex() < 0) {
+        if (source->currentIndex() < 0 || (inherit->isChecked() ? defaults : values())["encoder"].toString().isEmpty()) {
             QMessageBox::warning(&dialog, "Video track", "Select an available source and encoder.");
             return;
         }
@@ -122,9 +173,11 @@ void editTrack(QListWidget *list, QListWidgetItem *item)
     if (!dialog.exec()) return;
     if (!item) item = new QListWidgetItem(list);
     const auto label = name->text().trimmed().isEmpty() ? source->currentText() : name->text().trimmed();
-    setVideoItem(item, QJsonObject{{"name", label}, {"source", source->currentData().toString()},
-        {"encoder", encoder->currentData().toString()}, {"kbps", kbps->value()},
-        {"height", size->currentData().toInt()}, {"divisor", fps->value()}}, item->checkState() == Qt::Checked);
+    auto track = inherit->isChecked() ? defaults : values();
+    track["useDefaults"] = inherit->isChecked();
+    track["name"] = label;
+    track["source"] = source->currentData().toString();
+    setVideoItem(item, track, item->checkState() == Qt::Checked);
     list->setCurrentItem(item);
 }
 } // namespace
@@ -184,6 +237,15 @@ void SourceRecordingDock::configure()
     layout->addWidget(tabs);
     auto *video = new QWidget;
     tabs->addTab(video, "Video tracks");
+    auto *defaults = new QWidget;
+    tabs->addTab(defaults, "Profile defaults");
+    auto *defaultsForm = new QFormLayout(defaults);
+    auto *defaultsHint = new QLabel("New video tracks use these settings. Edit a track to switch between profile defaults and custom settings.");
+    defaultsHint->setWordWrap(true);
+    defaultsForm->addRow(defaultsHint);
+    const auto videoDefaults = videoFields(defaultsForm, current["videoDefaults"].toObject());
+    auto *audioDefault = audioBitrate(current["audioKbps"].toInt(320), false);
+    defaultsForm->addRow("AAC bitrate", audioDefault);
     auto *box = new QVBoxLayout(video);
     auto *list = new QListWidget;
     list->setDragDropMode(QAbstractItemView::InternalMove);
@@ -198,6 +260,16 @@ void SourceRecordingDock::configure()
         setVideoItem(new QListWidgetItem(list), track, track["saveStorage"].toBool(current["saveStorage"].toBool()));
     }
     list->setCurrentRow(0);
+    auto *applyAll = new QPushButton("Use profile defaults for all video tracks");
+    defaultsForm->addRow(applyAll);
+    connect(applyAll, &QPushButton::clicked, &dialog, [list] {
+        for (int i = 0; i < list->count(); ++i) {
+            auto *item = list->item(i);
+            auto track = item->data(Qt::UserRole).toJsonObject();
+            track["useDefaults"] = true;
+            setVideoItem(item, track, item->checkState() == Qt::Checked);
+        }
+    });
     auto *actions = new QHBoxLayout;
     box->addLayout(actions);
     auto *add = new QPushButton("Add");
@@ -205,13 +277,13 @@ void SourceRecordingDock::configure()
     auto *remove = new QPushButton("Remove");
     for (auto *button : {add, change, remove}) actions->addWidget(button);
     connect(add, &QPushButton::clicked, &dialog, [=] {
-        if (list->count() < MAX_OUTPUT_VIDEO_ENCODERS) editTrack(list, nullptr);
+        if (list->count() < MAX_OUTPUT_VIDEO_ENCODERS) editTrack(list, nullptr, videoDefaults());
         else QMessageBox::information(list, "Video", "OBS video track limit reached.");
     });
     connect(change, &QPushButton::clicked, &dialog, [=] {
-        if (list->currentItem()) editTrack(list, list->currentItem());
+        if (list->currentItem()) editTrack(list, list->currentItem(), videoDefaults());
     });
-    connect(list, &QListWidget::itemDoubleClicked, &dialog, [=](auto *item) { editTrack(list, item); });
+    connect(list, &QListWidget::itemDoubleClicked, &dialog, [=](auto *item) { editTrack(list, item, videoDefaults()); });
     connect(remove, &QPushButton::clicked, &dialog, [=] { delete list->takeItem(list->currentRow()); });
     auto *audio = new QWidget;
     auto *scroll = new QScrollArea;
@@ -223,9 +295,11 @@ void SourceRecordingDock::configure()
                             "Source tracks follow mute and volume, even when the scene changes. "
                             "For 7–10 tracks, keep OBS open after stopping while the files are combined.");
     hint->setWordWrap(true);
-    mixes->addWidget(hint, 0, 0, 1, 3);
+    mixes->addWidget(hint, 0, 0, 1, 4);
     mixes->addWidget(new QLabel("Input"), 1, 1);
     mixes->addWidget(new QLabel("Track name"), 1, 2);
+    mixes->addWidget(new QLabel("AAC bitrate"), 1, 3);
+    QComboBox *rates[RecordingSession::maxAudioTracks];
     QMap<QString, QString> sources;
     obs_enum_sources([](void *data, obs_source_t *source) {
         if ((obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) && !obs_source_removed(source))
@@ -255,7 +329,9 @@ void SourceRecordingDock::configure()
         const bool defaultName = savedName == input->currentText() ||
             (track.contains("mixer") && savedName == QString("Mix %1").arg(track["mixer"].toInt() + 1));
         auto *label = labels[i] = new QLineEdit(defaultName ? QString() : savedName);
-        auto updateLabel = [input, label] {
+        auto *rate = rates[i] = audioBitrate(track["kbps"].toInt(), true);
+        auto updateLabel = [input, label, rate] {
+            rate->setEnabled(input->currentIndex() > 0);
             label->setEnabled(input->currentIndex() > 0);
             label->setPlaceholderText(input->currentIndex() > 0 ? input->currentText() : QString());
         };
@@ -264,6 +340,7 @@ void SourceRecordingDock::configure()
         mixes->addWidget(new QLabel(QString::number(i + 1)), i + 2, 0);
         mixes->addWidget(input, i + 2, 1);
         mixes->addWidget(label, i + 2, 2);
+        mixes->addWidget(rate, i + 2, 3);
     }
     auto *chaptersPage = new QWidget;
     tabs->addTab(chaptersPage, "Chapter hotkeys");
@@ -317,9 +394,15 @@ void SourceRecordingDock::configure()
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         QJsonArray videos, audioTracks;
+        const auto shared = videoDefaults();
+        if (shared["encoder"].toString().isEmpty()) {
+            tabs->setCurrentWidget(defaults);
+            QMessageBox::warning(&dialog, "Profile defaults", "Select an available encoder.");
+            return;
+        }
         for (int i = 0; i < list->count(); ++i) {
             const auto *item = list->item(i);
-            auto track = item->data(Qt::UserRole).toJsonObject();
+            auto track = recordingVideoTrack(item->data(Qt::UserRole).toJsonObject(), shared);
             track["saveStorage"] = item->checkState() == Qt::Checked;
             videos.append(track);
         }
@@ -333,6 +416,7 @@ void SourceRecordingDock::configure()
             const auto label = labels[i]->text().trimmed();
             const auto key = input->currentData();
             QJsonObject track{{"name", label.isEmpty() ? input->currentText() : label}};
+            if (const int rate = rates[i]->currentData().toInt()) track["kbps"] = rate;
             if (key.typeId() == QMetaType::Int) track["mixer"] = key.toInt();
             else track["source"] = key.toString();
             audioTracks.append(track);
@@ -362,6 +446,7 @@ void SourceRecordingDock::configure()
             settings->setValue("chapterPresets", QJsonDocument(chapterPresets).toJson(QJsonDocument::Compact));
         }
         profiles[key] = QJsonObject{{"folder", folder->text()}, {"video", videos}, {"audio", audioTracks},
+                                    {"videoDefaults", shared}, {"audioKbps", audioDefault->currentData().toInt()},
                                     {"mkv", format->currentIndex() == 1}, {"follow", follow->isChecked()},
                                     {"followRecording", followRecording->isChecked()}, {"scenes", scenes->isChecked()}};
         if (selector->findText(key) < 0) selector->addItem(key);

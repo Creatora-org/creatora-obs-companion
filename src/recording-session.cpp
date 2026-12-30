@@ -2,6 +2,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include "recording-path.hpp"
 #include <QStorageInfo>
 #include <QTemporaryFile>
@@ -263,11 +264,16 @@ QString RecordingSession::addVideo(const QJsonObject &track, int index, bool sav
     }
     if (!video) return "Cannot initialize video view.";
     OBSDataAutoRelease settings = obs_data_create();
-    const bool variable = saveStorage && uuid != "program" && supportsVbr(id.constData());
+    const auto options = track["options"].toObject();
+    const bool variable = !options.contains("rate_control") && saveStorage && uuid != "program" && supportsVbr(id.constData());
     obs_data_set_string(settings, "rate_control", variable ? "VBR" : "CBR");
     if (variable) obs_data_set_int(settings, "max_bitrate", track["kbps"].toInt(12000));
     obs_data_set_int(settings, "bitrate", track["kbps"].toInt(12000));
     obs_data_set_int(settings, "keyint_sec", 2);
+    if (!options.isEmpty()) {
+        OBSDataAutoRelease custom = obs_data_create_from_json(QJsonDocument(options).toJson().constData());
+        obs_data_apply(settings, custom);
+    }
     OBSEncoderAutoRelease encoder = obs_video_encoder_create(id.constData(), name.constData(), settings, nullptr);
     if (!encoder) return "Cannot create video encoder.";
     // Raw-video callbacks with a frame divisor can skip the group's exact start timestamp.
@@ -317,7 +323,7 @@ QString RecordingSession::start(const QJsonObject &profile)
         return "OBS Hybrid MP4 output is unavailable.";
     const auto videos = recordingEncoders(OBS_ENCODER_VIDEO);
     for (int i = 0; i < tracks.size(); ++i) {
-        const auto track = tracks[i].toObject();
+        const auto track = recordingVideoTrack(tracks[i].toObject(), profile["videoDefaults"].toObject());
         // Existing profiles keep the old default until their first per-track save.
         const bool saveStorage = track["saveStorage"].toBool(profile["saveStorage"].toBool());
         const auto error = videos.contains(track["encoder"].toString()) ? addVideo(track, i, saveStorage)
@@ -352,10 +358,10 @@ QString RecordingSession::start(const QJsonObject &profile)
     const auto audio = recordingEncoders(OBS_ENCODER_AUDIO);
     if (audio.isEmpty() || !obs_get_audio()) return "OBS AAC encoder or audio unavailable.";
     const auto id = audio.contains("ffmpeg_aac") ? QByteArray("ffmpeg_aac") : audio.first().toUtf8();
-    OBSDataAutoRelease params = obs_data_create();
-    obs_data_set_int(params, "bitrate", 320);
     for (int i = 0; i < mixes.size(); ++i) {
         const auto mix = mixes[i].toObject();
+        OBSDataAutoRelease params = obs_data_create();
+        obs_data_set_int(params, "bitrate", mix["kbps"].toInt(profile["audioKbps"].toInt(320)));
         const bool direct = mix.contains("source");
         const int slot = i % MAX_OUTPUT_AUDIO_ENCODERS;
         const bool overflow = i >= MAX_OUTPUT_AUDIO_ENCODERS;
