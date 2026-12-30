@@ -1,8 +1,10 @@
 #include "companion.hpp"
+#include "recording-session.hpp"
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <QApplication>
 #include <QPointer>
+#include <QThread>
 #include <QFileInfo>
 #ifdef Q_OS_MACOS
 #include <QDir>
@@ -67,6 +69,70 @@ bool obs_module_load(void)
     companion->registerDocks();
     blog(LOG_INFO, "[Creatora] Companion loaded (manual connection default)");
     return true;
+}
+
+static void recordingRequest(obs_data_t *request, obs_data_t *response, void *operation)
+{
+    auto *app = QCoreApplication::instance();
+    QString error = "source_recording_disabled";
+    const bool start = operation != nullptr;
+    if (app && !QCoreApplication::closingDown()) {
+        // Resolve the dock on the UI thread, including after a feature toggle.
+        QMetaObject::invokeMethod(app, [&] {
+            if (companion) error = companion->controlSourceRecording(start,
+                QString::fromUtf8(obs_data_get_string(request, "subfolder")),
+                QString::fromUtf8(obs_data_get_string(request, "filenamePrefix")));
+        }, QThread::currentThread() == app->thread() ? Qt::DirectConnection : Qt::BlockingQueuedConnection);
+    }
+    obs_data_set_bool(response, "success", error.isEmpty());
+    if (!error.isEmpty()) obs_data_set_string(response, "error", error.toUtf8().constData());
+}
+
+void obs_module_post_load(void)
+{
+    // Use the optional obs-websocket vendor API, just as the screenshot
+    // request uses its proc handler. OBS owns the native CreateRecordChapter.
+    calldata_t data{};
+    proc_handler_call(obs_get_proc_handler(), "obs_websocket_api_get_ph", &data);
+    auto *api = static_cast<proc_handler_t *>(calldata_ptr(&data, "ph"));
+    calldata_free(&data);
+    if (!api) return;
+
+    calldata_t vendorData{};
+    calldata_set_string(&vendorData, "name", "creatora-companion");
+    proc_handler_call(api, "vendor_register", &vendorData);
+    auto *vendor = calldata_ptr(&vendorData, "vendor");
+    calldata_free(&vendorData);
+    if (!vendor) return;
+
+    // Layout of obs_websocket_request_callback from obs-websocket-api.h.
+    struct RequestCallback {
+        void (*callback)(obs_data_t *, obs_data_t *, void *);
+        void *priv_data;
+    };
+    auto add = [api, vendor](const char *type, RequestCallback callback) {
+        calldata_t registration{};
+        calldata_set_ptr(&registration, "vendor", vendor);
+        calldata_set_string(&registration, "type", type);
+        calldata_set_ptr(&registration, "callback", &callback);
+        proc_handler_call(api, "vendor_request_register", &registration);
+        const bool registered = calldata_bool(&registration, "success");
+        calldata_free(&registration);
+        if (!registered) {
+            blog(LOG_WARNING, "[Creatora] Could not register %s", type);
+            return;
+        }
+        QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, [api, vendor, type] {
+            calldata_t removal{};
+            calldata_set_ptr(&removal, "vendor", vendor);
+            calldata_set_string(&removal, "type", type);
+            proc_handler_call(api, "vendor_request_unregister", &removal);
+            calldata_free(&removal);
+        });
+    };
+    add("CreateRecordChapter", {RecordingSession::requestChapter, nullptr});
+    add("StartRecord", {recordingRequest, vendor});
+    add("StopRecord", {recordingRequest, nullptr});
 }
 
 void obs_module_unload(void)

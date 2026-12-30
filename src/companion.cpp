@@ -1,6 +1,7 @@
 #include "companion.hpp"
 #include "live-viewer.hpp"
 #include "viewer-login.hpp"
+#include "twitch-raid.hpp"
 #include "multistream.hpp"
 #include "source-recording.hpp"
 #include "update-target.hpp"
@@ -518,6 +519,21 @@ QString CreatoraCompanion::randomString()
     return QString::fromLatin1(bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
 }
 
+static QWidget *createChatBrowser(QWidget *parent, const QString &url)
+{
+#ifdef CREATORA_BROWSER_PANELS
+    std::unique_ptr<QCef> cef(obs_browser_init_panel());
+    if (cef && obs_browser_qcef_version() >= 2) {
+        cef->init_browser();
+        return cef->create_widget(parent, url.toStdString());
+    }
+#else
+    Q_UNUSED(parent)
+    Q_UNUSED(url)
+#endif
+    return nullptr;
+}
+
 void CreatoraCompanion::setChatSource(const QString &platform, const QString &url, bool)
 {
     if (!chat_) return;
@@ -527,13 +543,7 @@ void CreatoraCompanion::setChatSource(const QString &platform, const QString &ur
         auto *page = new QWidget(chat_);
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(0, 0, 0, 0);
-#ifdef CREATORA_BROWSER_PANELS
-        std::unique_ptr<QCef> cef(obs_browser_init_panel());
-        if (cef && obs_browser_qcef_version() >= 2) {
-            cef->init_browser();
-            if (auto *browser = cef->create_widget(page, url.toStdString())) layout->addWidget(browser);
-        }
-#endif
+        if (auto *browser = createChatBrowser(page, url)) layout->addWidget(browser);
         if (!layout->count()) {
             auto *open = new QPushButton("Open " + platform + " chat in browser", page);
             connect(open, &QPushButton::clicked, page, [url] { QDesktopServices::openUrl(QUrl(url)); });
@@ -572,10 +582,43 @@ void CreatoraCompanion::registerViewers()
         connect(viewer_, &LiveViewer::chatMessage, chat_, &ChatDock::append);
         connect(viewer_, &LiveViewer::badgeReady, chat_, &ChatDock::badgeReady);
         connect(viewer_, &LiveViewer::sent, chat_, &ChatDock::sent);
+        connect(viewer_, &LiveViewer::raidControls, chat_, &ChatDock::showRaidControls);
+        connect(chat_, &ChatDock::openRaidControls, viewer_, [this](const QUrl &url) {
+            if (auto *existing = chat_->findChild<QDialog *>("creatoraRaidControls")) {
+                if (existing->property("chatUrl").toUrl() == url && existing->isVisible()) {
+                    existing->raise();
+                    existing->activateWindow();
+                    return;
+                }
+                existing->close();
+            }
+            auto *dialog = new QDialog(chat_);
+            dialog->setObjectName("creatoraRaidControls");
+            dialog->setProperty("chatUrl", url);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->setWindowTitle("Twitch raid controls");
+            auto *browser = createChatBrowser(dialog, url.toString());
+            if (!browser) {
+                delete dialog;
+                QDesktopServices::openUrl(url);
+                return;
+            }
+            auto *layout = new QVBoxLayout(dialog);
+            auto *hint = new QLabel("Sign in as the broadcaster and select Raid Now at the top of Twitch chat.", dialog);
+            hint->setWordWrap(true);
+            layout->addWidget(hint);
+            layout->addWidget(browser, 1);
+            auto *open = new QPushButton("Open in browser", dialog);
+            connect(open, &QPushButton::clicked, dialog, [url] { QDesktopServices::openUrl(url); });
+            layout->addWidget(open);
+            dialog->resize(440, 600);
+            dialog->show();
+        });
         connect(chat_, &ChatDock::sendChat, viewer_, [this](const QString &platform, const QString &text) {
             auto *login = platform == "Twitch" ? twitchLogin_ : youtubeLogin_;
             if (!login->canSend()) {
-                chat_->sent("Enable " + platform + " in Settings → Viewer → Chat access.");
+                chat_->sent(platform == "Twitch" && TwitchRaid::matches(text) ? QString(TwitchRaid::accessHint)
+                    : "Enable " + platform + " in Settings → Viewer → Chat access.");
                 return;
             }
             viewer_->sendChat(platform, text);
@@ -613,6 +656,12 @@ void CreatoraCompanion::registerViewers()
         (twitch ? twitchLogin_ : youtubeLogin_)->refresh();
     });
     if (events_) connect(viewer_, &LiveViewer::item, events_, &EventDock::append);
+}
+
+QString CreatoraCompanion::controlSourceRecording(bool start, const QString &subfolder, const QString &prefix)
+{
+    if (shuttingDown_ || !recording_) return "source_recording_disabled";
+    return recording_->control(start, subfolder, prefix);
 }
 
 void CreatoraCompanion::registerDocks()
@@ -791,8 +840,8 @@ void CreatoraCompanion::refreshViewer()
         viewerOptions_ = {{"video", read(key)["video"].toString()}};
         if (chat_) chat_->configure(read(key + "-Chat"));
         if (events_) events_->configure(read(key + "-Events"));
-        twitchLogin_->load(key + "-Twitch", read(key + "-Twitch"));
-        youtubeLogin_->load(key + "-YouTube", read(key + "-YouTube"));
+        twitchLogin_->load(key + "-Twitch", read(key + "-Twitch"), read(key + "-Twitch-Access")["mode"].toString());
+        youtubeLogin_->load(key + "-YouTube", read(key + "-YouTube"), read(key + "-YouTube-Access")["mode"].toString());
         videoId_->setText(viewerOptions_["video"].toString());
     }
     const auto twitch = twitchLogin_->accessToken();
@@ -1189,11 +1238,11 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     pairingPoll_.setInterval(3000);
     connect(&retryTimer_, &QTimer::timeout, this, [this] {
         retryTimer_.stop();
-        if (desiredConnected_) refreshCredentials(true);
+        if (desiredConnected_) refreshCredentials();
     });
     retryTimer_.setSingleShot(true);
     connect(&tokenRefresh_, &QTimer::timeout, this, [this] {
-        if (desiredConnected_ && !refreshing_) refreshCredentials(false);
+        if (desiredConnected_ && !refreshing_) refreshCredentials();
     });
     tokenRefresh_.setInterval(8 * 60 * 1000);
     connect(&fileSyncTimer_, &QTimer::timeout, this, &CreatoraCompanion::sendAllowedFileValues);
@@ -2206,7 +2255,7 @@ void CreatoraCompanion::request(const QString &path, const QJsonObject &body,
                      {"message", "Server response exceeds 32 KiB"}});
         } else if (status == 0) {
             done(0, {{"error", "transport_error"},
-                     {"message", reply.error},
+                     {"message", reply.error}, {"timed_out", reply.timedOut},
                      {"qt_network_error", static_cast<int>(reply.networkError)}});
         } else {
             done(status, reply.json.object());
@@ -2312,21 +2361,21 @@ void CreatoraCompanion::connectNow()
     desiredConnected_ = true;
     setStatus("Connecting…");
     retryTimer_.stop();
-    refreshCredentials(true);
+    refreshCredentials();
 }
-void CreatoraCompanion::refreshCredentials(bool andConnect)
+void CreatoraCompanion::refreshCredentials()
 {
     if (refreshing_ || refreshToken_.isEmpty()) return;
     refreshing_ = true;
     if (!refreshRequestId_.isEmpty()) {
-        requestCredentialRefresh(andConnect);
+        requestCredentialRefresh();
         return;
     }
     const auto requestId = randomString();
     // Save the request ID before sending so a retry after an OBS restart uses the same ID.
     persistSecrets({{"device_id", deviceId_}, {"access_token", accessToken_}, {"refresh_token", refreshToken_},
                     {"refresh_request_id", requestId}},
-        [this, andConnect, device = deviceId_, token = refreshToken_, requestId](bool saved) {
+        [this, device = deviceId_, token = refreshToken_, requestId](bool saved) {
             if (device != deviceId_ || token != refreshToken_) return;
             if (!saved) {
                 refreshing_ = false;
@@ -2335,15 +2384,15 @@ void CreatoraCompanion::refreshCredentials(bool andConnect)
                 return;
             }
             refreshRequestId_ = requestId;
-            requestCredentialRefresh(andConnect);
+            requestCredentialRefresh();
         });
 }
 
-void CreatoraCompanion::requestCredentialRefresh(bool andConnect)
+void CreatoraCompanion::requestCredentialRefresh()
 {
     request("/api/obs-companion/v1/device/refresh", {{"device_id", deviceId_}, {"refresh_token", refreshToken_},
                 {"request_id", refreshRequestId_}},
-        [this, andConnect, device = deviceId_, token = refreshToken_](int status, QJsonObject data) {
+        [this, device = deviceId_, token = refreshToken_](int status, QJsonObject data) {
             refreshing_ = false;
             if (device != deviceId_ || token != refreshToken_) return;
             if (status == 401 || status == 403) {
@@ -2352,18 +2401,24 @@ void CreatoraCompanion::requestCredentialRefresh(bool andConnect)
                 setStatus("Server rejected this pairing. Check your account or pair again.");
                 return;
             }
-            if (status != 200) {
-                if (!desiredConnected_) return;
-                setStatus("Secure token refresh failed; remote control unavailable");
-                if (desiredConnected_) retryTimer_.start(10000);
-                return;
-            }
             const QString access = data.value("access_token").toString();
             const QString refresh = data.value("refresh_token").toString();
-            if (access.isEmpty() || refresh.isEmpty()) { setStatus("Invalid token response"); return; }
+            if (status != 200 || access.isEmpty() || refresh.isEmpty()) {
+                if (!desiredConnected_) return;
+                QString reason;
+                if (status == 200) reason = "Invalid token response";
+                else if (status >= 500) reason = QString("Server unavailable (HTTP %1)").arg(status);
+                else if (status > 0) reason = QString("Token refresh failed (HTTP %1)").arg(status);
+                else if (data.value("timed_out").toBool()) reason = "Connection timed out";
+                else if (data.value("error") == "response_too_large") reason = "Server response too large";
+                else reason = QString("Network error (Qt %1)").arg(data.value("qt_network_error").toInt(-1));
+                setStatus(reason + ". Retrying in 10 s.");
+                retryTimer_.start(10000);
+                return;
+            }
             refreshing_ = true;
             persistSecrets({{"device_id", device}, {"access_token", access}, {"refresh_token", refresh}},
-                [this, device, token, access, refresh, andConnect](bool saved) {
+                [this, device, token, access, refresh](bool saved) {
                     if (device != deviceId_ || token != refreshToken_) return;
                     refreshing_ = false;
                     if (!saved) {
@@ -2373,7 +2428,7 @@ void CreatoraCompanion::requestCredentialRefresh(bool andConnect)
                     }
                     accessToken_ = access; refreshToken_ = refresh;
                     refreshRequestId_.clear();
-                    if (desiredConnected_ && (andConnect || socket_.state() == QAbstractSocket::UnconnectedState)) {
+                    if (desiredConnected_ && socket_.state() == QAbstractSocket::UnconnectedState) {
                         retryTimer_.stop();
                         openSocket();
                     } else if (desiredConnected_ && socket_.state() == QAbstractSocket::ConnectedState) {

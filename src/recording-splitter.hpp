@@ -11,7 +11,8 @@ public:
         bool any() const { return filmCraft || resolve || capCut; }
     };
     void start(const QString &file, Exports formats);
-    static bool remuxMkv(const QString &file, const QString &target, const QStringList &video, const QStringList &audio);
+    static bool remux(const QString &file, const QString &target, const QStringList &video, const QStringList &audio,
+                      const QString &extra = {}, int64_t offsetUs = 0);
     void cancel();
     bool busy() const { return !input.isEmpty(); }
 

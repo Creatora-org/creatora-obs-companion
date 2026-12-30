@@ -1,5 +1,5 @@
 #include "live-viewer.hpp"
-#include "broadcast-order.hpp"
+#include "twitch-raid.hpp"
 #include <QDateTime>
 #include <QCryptographicHash>
 #include <QHash>
@@ -37,13 +37,15 @@ protected:
         return false;
     }
 
-    void request(QNetworkRequest req, Result done, const Json &body = {}, bool remove = false)
+    void request(QNetworkRequest req, Result done, const Json &body = {}, bool remove = false, bool emptyPost = false)
     {
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(15000);
         if (!token.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token.toUtf8());
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-        auto *reply = remove ? network.deleteResource(req) : body.isEmpty() ? network.get(req) : network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+        auto *reply = remove ? network.deleteResource(req) :
+                      emptyPost ? network.post(req, QByteArray{}) :
+                      body.isEmpty() ? network.get(req) : network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [this, reply, done] {
             reply->deleteLater();
             const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -382,7 +384,26 @@ class Twitch final : public Session {
 public:
     using Session::Session;
     bool matches(const QString &room) const { return room == user; }
-    void post(const QString &text) { send(text, user, client); }
+    void post(const QString &text)
+    {
+        if (!TwitchRaid::matches(text)) return send(text, user, client);
+        const auto interrupted = connect(this, &QObject::destroyed, viewer, [v = viewer] {
+            emit v->sent("Connection changed. Check Twitch before retrying the raid.");
+        });
+        TwitchRaid::start(text, user, scopes, [this](const QUrl &url, bool post, Result done) {
+            QNetworkRequest req(url);
+            req.setRawHeader("Client-Id", client.toUtf8());
+            if (!post) return request(req, done);
+            request(req, [this, done](int code, const Json &data) {
+                // A conflict means Twitch already has a pending raid for this broadcaster.
+                if (code == 200 || code == 409) emit viewer->raidControls(login);
+                done(code, data);
+            }, {}, false, true);
+        }, [this, interrupted](const QString &error, const QString &notice) {
+            disconnect(interrupted);
+            emit viewer->sent(error, notice);
+        });
+    }
     QString clientId() const { return client; }
     void start()
     {
@@ -405,7 +426,8 @@ public:
 
 class YouTube final : public Session {
     QTimer discovery, messages;
-    QString apiKey, video, active, title, chatId, cursor, matchedStream, endedChat;
+    QString apiKey, video, active, chatId, cursor, matchedStream, endedChat;
+    YouTubeBroadcastEvents *broadcasts = nullptr;
     QByteArray keyDigest;
 
     void get(const QString &resource, const QUrlQuery &query, Result done)
@@ -497,12 +519,13 @@ class YouTube final : public Session {
         const bool live = oauth ? !item.isEmpty() : !details.contains("actualEndTime") &&
             (details.contains("actualStartTime") || details.contains("activeLiveChatId"));
         const QString id = live ? item["id"].toString() : QString();
-        const auto nextTitle = snippet["title"].toString();
-        const auto now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-        if (events && active != id && !active.isEmpty()) emit viewer->item("YouTube", "stream.offline", now, "Broadcast ended · " + title, {});
-        if (events && !id.isEmpty() && (active != id || title != nextTitle))
-            emit viewer->item("YouTube", active != id ? "stream.online" : "channel.update", now,
-                         (active != id ? "Broadcast live · " : "Stream updated · ") + nextTitle, {});
+        if (events) {
+            const auto start = (oauth ? snippet : details)["actualStartTime"].toString();
+            broadcasts->observe(id, snippet["title"].toString(), start,
+                [this](const QString &type, const QString &time, const QString &text, const QString &key) {
+                    emit viewer->item("YouTube", type, time, text, key);
+                });
+        }
         if (active != id) {
             if (chat && oauth) emit viewer->chatSource("YouTube", {}, true);
             messages.stop();
@@ -511,7 +534,6 @@ class YouTube final : public Session {
             seen.clear();
         }
         active = id;
-        title = nextTitle;
         discovery.start(15000);
         const auto next = oauth ? snippet["liveChatId"].toString() : details["activeLiveChatId"].toString();
         if (!live || (!chat && !events) || next.isEmpty() || next == endedChat) {
@@ -599,8 +621,9 @@ public:
     using Session::Session;
     void post(const QString &text) { send(text, chatId); }
     bool matches(const QString &room) const { return room == chatId; }
-    void start(const QString &key, const QString &id, const QByteArray &digest)
+    void start(const QString &key, const QString &id, const QByteArray &digest, YouTubeBroadcastEvents &state)
     {
+        broadcasts = &state;
         keyDigest = digest;
         apiKey = key;
         video = id;
@@ -670,6 +693,7 @@ void LiveViewer::configure(const QString &twitch, const QString &youtube, const 
         twitch_ = twitch;
         twitchStatus_.clear();
         emit twitchPermissions({});
+        if (chat_) emit raidControls({});
         if (chat_) emit chatSource("Twitch", {}, false);
         if (!twitch.isEmpty()) {
             twitchStatus_ = "Checking access…";
@@ -679,6 +703,8 @@ void LiveViewer::configure(const QString &twitch, const QString &youtube, const 
         }
     }
     if (youtube_ != youtube || apiKey_ != apiKey || videoId_ != videoId || multistreamKeyDigest_ != multistreamKeyDigest) {
+        if (multistreamKeyDigest_ != multistreamKeyDigest || videoId_ != videoId || (youtube.isEmpty() && apiKey.isEmpty()))
+            broadcasts_ = {};
         multistreamKeyDigest_ = multistreamKeyDigest;
         delete youtubeSession_;
         youtubeSession_ = nullptr;
@@ -692,7 +718,7 @@ void LiveViewer::configure(const QString &twitch, const QString &youtube, const 
             youtubeStatus_ = "Checking access…";
             auto *session = new YouTube(this, chat_, events_, youtube, [this](const QString &s) { youtubeStatus_ = s; report(); });
             youtubeSession_ = session;
-            session->start(youtube.isEmpty() ? apiKey : QString(), videoId, multistreamKeyDigest);
+            session->start(youtube.isEmpty() ? apiKey : QString(), videoId, multistreamKeyDigest, broadcasts_);
         } else if (chat_ && !youtubeVideoId(videoId).isEmpty()) {
             emit chatSource("YouTube", "https://www.youtube.com/live_chat?is_popout=1&dark_theme=1&v=" + youtubeVideoId(videoId), false);
             youtubeStatus_ = "Public chat panel";

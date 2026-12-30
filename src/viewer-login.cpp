@@ -1,4 +1,6 @@
 #include "viewer-login.hpp"
+#include "twitch-raid.hpp"
+#include <QActionGroup>
 #include <QMenu>
 #include <QMessageBox>
 #include <QCryptographicHash>
@@ -61,11 +63,32 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
     login_ = new QPushButton(this);
     logout_ = new QPushButton("Sign out", this);
     buttons->addWidget(login_, 1);
-    if (chat && !webYouTube_) {
+    if (chat) {
         auto *mod = new QPushButton("Chat access", this);
         auto *menu = new QMenu(mod);
-        if (twitch) menu->addAction("Send messages", this, [this] { begin(false, true); });
-        menu->addAction("Send messages and moderate", this, [this] { begin(true, true); });
+        access_ = new QActionGroup(menu);
+        auto option = [&](const QString &id, const QString &label, bool moderate, bool write, bool raid = false) {
+            auto *action = menu->addAction(label);
+            access_->addAction(action);
+            action->setCheckable(true);
+            action->setData(id);
+            connect(action, &QAction::toggled, mod, [mod, label](bool checked) {
+                if (checked) mod->setText("Chat access\n" + label);
+            });
+            connect(action, &QAction::triggered, this, [this, id, moderate, write, raid] {
+                if (key_.isEmpty() || busy_) return;
+                if (!store_(key_ + "-Access", {{"mode", id}}))
+                    QMessageBox::warning(this, "Chat access", "Could not save this permission choice.");
+                begin(moderate, write, raid);
+            });
+        };
+        option("read", "Read only", false, false);
+        if (twitch) option("write", "Send messages", false, true);
+        option("moderate", "Send messages and moderate", true, true);
+        if (twitch) {
+            option("raid", "Send messages and raid", false, true, true);
+            option("moderate-raid", "Send messages, moderate and raid", true, true, true);
+        }
         mod->setMenu(menu);
         buttons->addWidget(mod);
     }
@@ -81,7 +104,9 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
     connect(&listener_, &QTcpServer::newConnection, this, &ViewerLogin::acceptCallback);
     connect(login_, &QPushButton::clicked, this, [this] {
         if (listener_.isListening()) { finish("Sign-in canceled."); return; }
-        if (!busy_ && !app_.isEmpty()) begin();
+        if (busy_ || app_.isEmpty()) return;
+        if (access_ && access_->checkedAction()) access_->checkedAction()->trigger();
+        else begin();
     });
     connect(logout_, &QPushButton::clicked, this, [this] {
         forgetLogin("Signed out on this profile.");
@@ -97,6 +122,7 @@ ViewerLogin::ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidg
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
                 generation_ != run || busy_) return;
             busy_ = true;
+            if (access_) access_->setEnabled(false);
             renew_.stop();
             login_->setEnabled(false);
             logout_->setEnabled(false);
@@ -147,13 +173,19 @@ bool ViewerLogin::moderationGranted() const
 {
     const auto granted = saved_["scopes"].toArray();
     return twitch_ ? granted.contains("moderator:manage:chat_messages") && granted.contains("moderator:manage:banned_users")
-                   : !webYouTube_ && granted.contains("https://www.googleapis.com/auth/youtube.force-ssl");
+                   : granted.contains("https://www.googleapis.com/auth/youtube.force-ssl");
 }
 
-void ViewerLogin::load(const QString &key, const QJsonObject &saved)
+void ViewerLogin::load(const QString &key, const QJsonObject &saved, const QString &access)
 {
     key_ = key;
     saved_ = saved;
+    if (access_) {
+        for (auto *action : access_->actions())
+            if (action->data() == "moderate") action->setChecked(true);
+        for (auto *action : access_->actions())
+            if (action->data().toString() == access) action->setChecked(true);
+    }
     blocked_ = false;
     setEnabled(!key.isEmpty() && !app_.isEmpty());
     const auto granted = saved["scopes"].toArray();
@@ -186,6 +218,7 @@ void ViewerLogin::finish(const QString &message)
     state_.clear();
     verifier_.clear();
     busy_ = false;
+    if (access_) access_->setEnabled(true);
     login_->setEnabled(true);
     login_->setText(saved_.isEmpty() ? "Sign in with " + provider_ : "Reconnect " + provider_);
     logout_->setVisible(!saved_.isEmpty());
@@ -201,17 +234,19 @@ void ViewerLogin::finish(const QString &message)
 
 QStringList ViewerLogin::requestedScopes(bool moderate) const
 {
-    if (!moderate || webYouTube_) return scopes_;
+    if (!moderate) return scopes_;
     if (!twitch_) return {"https://www.googleapis.com/auth/youtube.force-ssl"};
     return scopes_ + QStringList{"moderator:manage:chat_messages", "moderator:manage:banned_users"};
 }
 
-void ViewerLogin::begin(bool moderate, bool write)
+void ViewerLogin::begin(bool moderate, bool write, bool raid)
 {
     if (key_.isEmpty() || busy_) return;
     moderating_ = moderate;
     writing_ = write;
+    raiding_ = raid;
     auto requested = requestedScopes(moderate);
+    if (twitch_ && raid) requested << TwitchRaid::scope;
     if (twitch_ && write) requested << "user:write:chat";
     if (twitch_ && moderate) requested << "moderator:manage:warnings";
     if (!listener_.listen(QHostAddress::LocalHost, twitch_ ? 17563 : webYouTube_ ? 17564 : 0)) {
@@ -219,6 +254,7 @@ void ViewerLogin::begin(bool moderate, bool write)
         return;
     }
     busy_ = true;
+    if (access_) access_->setEnabled(false);
     renew_.stop();
     state_ = nonce();
     verifier_ = nonce();
@@ -238,6 +274,7 @@ void ViewerLogin::begin(bool moderate, bool write)
     if (webYouTube_) {
         endpoint = "https://creatora.org/api/obs-companion/v1/youtube/start?";
         params = {{"state", state_}, {"challenge", QString::fromLatin1(challenge)}};
+        if (moderate) params.insert("moderate", "1");
     }
     logout_->setEnabled(false);
     if (revoke_) revoke_->setEnabled(false);
@@ -301,6 +338,7 @@ void ViewerLogin::exchange(const QString &code)
     const bool renewing = code.isEmpty();
     const int run = generation_;
     busy_ = true;
+    if (access_) access_->setEnabled(false);
     renew_.stop();
     login_->setEnabled(false);
     logout_->setEnabled(false);
@@ -363,6 +401,8 @@ void ViewerLogin::exchange(const QString &code)
         const int lifetime = data["expires_in"].toInt();
         QStringList missing;
         auto expected = requestedScopes(renewing ? moderationGranted() : moderating_);
+        if (twitch_ && (renewing ? saved_["scopes"].toArray().contains(TwitchRaid::scope) : raiding_))
+            expected << TwitchRaid::scope;
         if (twitch_ && (renewing ? canSend() : writing_)) expected << "user:write:chat";
         if (twitch_ && (renewing ? canWarn() : moderating_)) expected << "moderator:manage:warnings";
         for (const auto &scope : expected) if (!granted.contains(scope)) missing << scope;

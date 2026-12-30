@@ -1,5 +1,7 @@
 #include "broadcast-order.hpp"
 #include "chat-dock.hpp"
+#include "twitch-raid.hpp"
+#include <QLabel>
 #include "event-dock.hpp"
 #include <QDialogButtonBox>
 #include <QPushButton>
@@ -14,6 +16,80 @@
 class ChatTests : public QObject {
     Q_OBJECT
 private slots:
+    void twitchRaid()
+    {
+        QVERIFY(TwitchRaid::matches("/raid"));
+        QVERIFY(TwitchRaid::matches("/RAID @Target_1"));
+        QVERIFY(!TwitchRaid::matches("hello /raid user"));
+        QVERIFY(!TwitchRaid::matches("/raider"));
+        QString error, notice;
+        QList<QUrl> urls;
+        QList<bool> posts;
+        int status = 200;
+        QString id = "456";
+        const auto run = [&](const QString &text, bool allowed = true) {
+            urls.clear();
+            posts.clear();
+            error.clear();
+            notice.clear();
+            TwitchRaid::start(text, "123", allowed ? QJsonArray{"channel:manage:raids"} : QJsonArray{},
+                [&](const QUrl &url, bool post, TwitchRaid::Reply reply) {
+                    urls << url;
+                    posts << post;
+                    if (post) reply(status, {});
+                    else reply(200, {{"data", QJsonArray{QJsonObject{{"id", id}}}}});
+                }, [&](const QString &failure, const QString &success) { error = failure; notice = success; });
+        };
+        run("/raid @Target_1");
+        QCOMPARE(urls.size(), 2);
+        QCOMPARE(urls.first().toString(), "https://api.twitch.tv/helix/users?login=target_1");
+        QCOMPARE(urls.last().toString(), "https://api.twitch.tv/helix/raids?from_broadcaster_id=123&to_broadcaster_id=456");
+        QCOMPARE(posts, QList<bool>({false, true}));
+        QVERIFY(error.isEmpty());
+        QVERIFY(notice.contains("target_1"));
+        for (const auto *invalid : {"/raid", "/raid foo bar", "/raid ?login=foo"}) {
+            run(invalid);
+            QVERIFY(urls.isEmpty() && !error.isEmpty());
+        }
+        run("/raid target", false);
+        QVERIFY(urls.isEmpty() && error.contains("Chat access"));
+        status = 409;
+        run("/raid target");
+        QVERIFY(error.contains("already") && notice.isEmpty());
+        id = "123";
+        run("/raid self");
+        QVERIFY(urls.size() == 1 && error.contains("own channel"));
+        id.clear();
+        run("/raid missing");
+        QVERIFY(urls.size() == 1 && error.contains("not found"));
+    }
+
+    void raidControls()
+    {
+        QWidget panel;
+        ChatDock dock(&panel);
+        auto *composer = dock.composer(&panel);
+        QSignalSpy opened(&dock, &ChatDock::openRaidControls);
+        QPushButton *button = nullptr;
+        for (auto *candidate : composer->findChildren<QPushButton *>())
+            if (candidate->text() == "Open Twitch raid controls") button = candidate;
+        QVERIFY(button && button->isHidden());
+        dock.showRaidControls("broadcaster_1");
+        dock.sent({}, "Raid requested");
+        dock.sent({});
+        QVERIFY(!button->isHidden());
+        button->click();
+        QCOMPARE(opened.count(), 1);
+        QCOMPARE(opened.first().first().toUrl(), QUrl("https://www.twitch.tv/popout/broadcaster_1/chat?darkpopout"));
+        dock.showRaidControls("../invalid");
+        QVERIFY(button->isHidden());
+        dock.showRaidControls("broadcaster_2");
+        dock.clearHistory();
+        QVERIFY(button->isHidden());
+        button->click();
+        QCOMPARE(opened.count(), 1);
+    }
+
     void overlap()
     {
         auto broadcast = [](QString id, QString start, QString end = {}) {
@@ -25,6 +101,42 @@ private slots:
         auto ended = broadcast("ended", "2026-03-01T10:02:00Z", "2026-03-01T10:03:00Z");
         QCOMPARE(newestBroadcasts({old, fresh, ended}), QJsonArray({fresh, old}));
         QCOMPARE(newestBroadcasts({fresh, old}), QJsonArray({fresh, old}));
+    }
+    void broadcastNotifications()
+    {
+        EventDock dock(nullptr, [](const QJsonObject &) { return true; });
+        auto *feed = qobject_cast<QTextBrowser *>(dock.widget(2));
+        QVERIFY(feed);
+        YouTubeBroadcastEvents state;
+        const QString start = "2026-03-01T10:00:00Z";
+        auto observe = [&](const QString &id, const QString &name) {
+            state.observe(id, name, start, [&](const QString &type, const QString &time,
+                                               const QString &text, const QString &key) {
+                if (type == "stream.online") QCOMPARE(time, start);
+                dock.append("YouTube", type, time, text, key);
+            });
+        };
+        observe("one", "Raid");
+        observe("one", "Raid");
+        observe({}, {});
+        observe("one", "Raid");
+        QCOMPARE(feed->document()->blockCount(), 1);
+        state = {}; // Rediscovery after a full reconnect must also deduplicate.
+        observe("one", "Raid");
+        QCOMPARE(feed->document()->blockCount(), 1);
+        observe("one", "Raid updated");
+        QVERIFY(feed->toPlainText().contains("Stream updated · Raid updated"));
+        observe({}, {});
+        QCOMPARE(feed->document()->blockCount(), 2);
+        observe({}, {});
+        observe({}, {});
+        QCOMPARE(feed->toPlainText().count("Broadcast ended"), 1);
+        observe("two", "Raid updated");
+        QCOMPARE(feed->toPlainText().count("Broadcast live"), 2);
+        dock.configure({});
+        state = {};
+        observe("two", "Raid updated");
+        QCOMPARE(feed->toPlainText().count("Broadcast live"), 1);
     }
     void eventTabs()
     {
@@ -104,9 +216,19 @@ private slots:
         QVERIFY(target->isEnabled());
         target->setCurrentIndex(0);
         emit field->returnPressed();
+        QVERIFY(!sent.isEmpty());
         QCOMPARE(sent.last().at(0).toString(), "Twitch");
         dock.sent({});
         QVERIFY(field->text().isEmpty());
+        field->setText("/raid @Target_1");
+        emit field->returnPressed();
+        QCOMPARE(sent.last().at(1).toString(), "/raid @Target_1");
+        dock.sent("Raid failed");
+        QCOMPARE(field->text(), "/raid @Target_1");
+        dock.sent({}, "Raid requested");
+        QVERIFY(field->text().isEmpty());
+        QVERIFY(composer->findChild<QLabel *>()->text() == "Raid requested");
+        dock.sent({});
         panel.resize(420, 220);
         panel.show();
         dock.findChild<QCheckBox *>()->setChecked(true);
@@ -129,6 +251,9 @@ private slots:
         QVERIFY(links.contains("ban:1"));
         QVERIFY(links.contains("timeout:1"));
         QVERIFY(links.contains("delete:1"));
+        QVERIFY(links.contains("ban:2"));
+        QVERIFY(links.contains("timeout:2"));
+        QVERIFY(links.contains("delete:2"));
         QVERIFY(!links.contains("warn:1"));
         QVERIFY(links.contains("warn:2"));
     }

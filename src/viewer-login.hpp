@@ -7,6 +7,7 @@
 #include <functional>
 
 class QLabel;
+class QActionGroup;
 class QPushButton;
 
 // Credentials belong to this OBS profile, independently of Creatora pairing.
@@ -15,7 +16,7 @@ class ViewerLogin final : public QWidget {
 public:
     using Store = std::function<bool(const QString &, const QJsonObject &)>;
     ViewerLogin(bool twitch, bool chat, bool events, Store store, QWidget *parent);
-    void load(const QString &key, const QJsonObject &saved);
+    void load(const QString &key, const QJsonObject &saved, const QString &access = {});
     QString accessToken() const;
     void refresh();
     bool moderationGranted() const;
@@ -30,6 +31,7 @@ private:
     Store store_;
     QJsonObject app_, saved_;
     QPushButton *login_, *logout_, *revoke_ = nullptr;
+    QActionGroup *access_ = nullptr;
     QLabel *message_;
     QNetworkAccessManager network_;
     QTcpServer listener_;
@@ -39,7 +41,8 @@ private:
     QStringList requestedScopes(bool moderate) const;
     bool moderating_ = false;
     bool writing_ = false;
-    void begin(bool moderate = false, bool write = false);
+    bool raiding_ = false;
+    void begin(bool moderate = false, bool write = false, bool raid = false);
     void acceptCallback();
     void exchange(const QString &code);
     void finish(const QString &message);

@@ -21,6 +21,7 @@
 #include <QThread>
 #include <QPushButton>
 #include <QSettings>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -163,12 +164,19 @@ void SourceRecordingDock::configure()
         if (!path.isEmpty()) folder->setText(path);
     });
     auto *format = new QComboBox;
-    format->addItems({"Hybrid MP4", "MKV (remux after stop)"});
+    format->addItems({"MP4 (Hybrid capture)", "MKV (remux after stop)"});
     format->setCurrentIndex(current["mkv"].toBool() ? 1 : 0);
     form->addRow("Format", format);
     auto *follow = new QCheckBox("Start and stop with streaming");
     follow->setChecked(current["follow"].toBool());
     form->addRow(follow);
+    auto *followRecording = new QCheckBox("Follow OBS recording start/stop (records both files)");
+    followRecording->setChecked(current["followRecording"].toBool());
+    form->addRow(followRecording);
+    connect(followRecording, &QCheckBox::toggled, follow, [follow](bool on) { if (on) follow->setChecked(false); });
+    connect(follow, &QCheckBox::toggled, followRecording, [followRecording](bool on) {
+        if (on) followRecording->setChecked(false);
+    });
     auto *scenes = new QCheckBox("Add chapters on program scene changes");
     scenes->setChecked(current["scenes"].toBool());
     form->addRow(scenes);
@@ -206,10 +214,14 @@ void SourceRecordingDock::configure()
     connect(list, &QListWidget::itemDoubleClicked, &dialog, [=](auto *item) { editTrack(list, item); });
     connect(remove, &QPushButton::clicked, &dialog, [=] { delete list->takeItem(list->currentRow()); });
     auto *audio = new QWidget;
-    tabs->addTab(audio, "Audio tracks");
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(audio);
+    tabs->addTab(scroll, "Audio tracks");
     auto *mixes = new QGridLayout(audio);
-    auto *hint = new QLabel("Choose an OBS mix or an individual source from this scene collection. "
-                            "Source tracks follow mute and volume, even when the scene changes.");
+    auto *hint = new QLabel("Choose up to 10 tracks from six OBS mixes or individual sources. "
+                            "Source tracks follow mute and volume, even when the scene changes. "
+                            "For 7–10 tracks, keep OBS open after stopping while the files are combined.");
     hint->setWordWrap(true);
     mixes->addWidget(hint, 0, 0, 1, 3);
     mixes->addWidget(new QLabel("Input"), 1, 1);
@@ -221,10 +233,10 @@ void SourceRecordingDock::configure()
                                                                QString::fromUtf8(obs_source_get_uuid(source)));
         return true;
     }, &sources);
-    QComboBox *inputs[MAX_OUTPUT_AUDIO_ENCODERS];
-    QLineEdit *labels[MAX_OUTPUT_AUDIO_ENCODERS];
+    QComboBox *inputs[RecordingSession::maxAudioTracks];
+    QLineEdit *labels[RecordingSession::maxAudioTracks];
     const auto saved = current["audio"].toArray();
-    for (int i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; ++i) {
+    for (int i = 0; i < RecordingSession::maxAudioTracks; ++i) {
         auto *input = inputs[i] = new QComboBox;
         input->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         input->setMinimumContentsLength(22);
@@ -311,7 +323,7 @@ void SourceRecordingDock::configure()
             track["saveStorage"] = item->checkState() == Qt::Checked;
             videos.append(track);
         }
-        for (int i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; ++i) {
+        for (int i = 0; i < RecordingSession::maxAudioTracks; ++i) {
             auto *input = inputs[i];
             if (input->currentIndex() < 0) {
                 QMessageBox::warning(&dialog, "Audio tracks", QString("Select a replacement or Off for track %1.").arg(i + 1));
@@ -351,7 +363,7 @@ void SourceRecordingDock::configure()
         }
         profiles[key] = QJsonObject{{"folder", folder->text()}, {"video", videos}, {"audio", audioTracks},
                                     {"mkv", format->currentIndex() == 1}, {"follow", follow->isChecked()},
-                                    {"scenes", scenes->isChecked()}};
+                                    {"followRecording", followRecording->isChecked()}, {"scenes", scenes->isChecked()}};
         if (selector->findText(key) < 0) selector->addItem(key);
         selector->setCurrentText(key);
         save();
@@ -436,12 +448,10 @@ SourceRecordingDock::SourceRecordingDock()
         QDesktopServices::openUrl(QUrl::fromLocalFile(profile()["folder"].toString()));
     });
     connect(toggle, &QPushButton::clicked, this, [this] {
-        if (session) session->stop();
-        else start(false);
-        refresh();
+        control(!session);
     });
     connect(pause, &QPushButton::clicked, this, [this] {
-        if (!session || !obs_output_pause(session->output, pausedAt < 0)) return;
+        if (!session || !session->pause(pausedAt < 0)) return;
         if (pausedAt < 0) pausedAt = clock.elapsed();
         else {
             pausedMs += clock.elapsed() - pausedAt;
@@ -488,35 +498,48 @@ void SourceRecordingDock::refresh()
     QStringList names;
     for (const auto &track : config["video"].toArray()) names << track.toObject()["name"].toString();
     summary->setText(QString("%1  |  %2 video, %3 audio%4\n%5")
-        .arg(config["mkv"].toBool() ? "MKV" : "Hybrid MP4").arg(names.size()).arg(config["audio"].toArray().size())
-        .arg(config["follow"].toBool() ? "  |  Auto" : "", names.join(" / ")));
+        .arg(config["mkv"].toBool() ? "MKV" : config["audio"].toArray().size() > MAX_OUTPUT_AUDIO_ENCODERS ? "MP4" : "Hybrid MP4").arg(names.size()).arg(config["audio"].toArray().size())
+        .arg(config["followRecording"].toBool() ? "  |  Follow OBS" : config["follow"].toBool() ? "  |  Auto" : "", names.join(" / ")));
 }
 
-void SourceRecordingDock::start(bool followStream)
+QString SourceRecordingDock::control(bool startRecording, const QString &subfolder, const QString &prefix)
 {
-    if (closed || editing || remux || session) return;
+    if (closed) return "source_recording_disabled";
+    if (startRecording) return start(Trigger::Manual, subfolder, prefix);
+    if (!session) return "not_recording";
+    if (session->stopping || session->finished()) return "finalizing";
+    session->stop();
+    refresh();
+    return {};
+}
+
+QString SourceRecordingDock::start(Trigger source, const QString &subfolder, const QString &prefix)
+{
+    if (closed || editing || remux) return "busy";
+    if (session) return session->stopping || session->finished() ? "finalizing" : "already_recording";
     auto next = std::make_unique<RecordingSession>();
-    const auto error = next->start(profile());
+    auto config = profile();
+    config["subfolder"] = subfolder;
+    config["filenamePrefix"] = prefix;
+    const auto error = next->start(config);
     if (!error.isEmpty()) {
         showStatus(error);
         blog(LOG_WARNING, "[Creatora] %s", error.toUtf8().constData());
-        return;
+        return "start_failed";
     }
     session = std::move(next);
-    automatic = followStream;
+    trigger = source;
     pausedAt = -1;
-    pausedMs = chapters = 0;
+    pausedMs = 0;
     clock.start();
     refresh();
     tick();
+    return {};
 }
 
 void SourceRecordingDock::chapter(const QString &name)
 {
-    if (session && session->chapter(name)) {
-        ++chapters;
-        tick();
-    }
+    if (session && session->chapter(name)) tick();
 }
 
 void SourceRecordingDock::tick()
@@ -525,14 +548,21 @@ void SourceRecordingDock::tick()
     if (session->finished()) {
         const auto path = session->path;
         const bool failed = session->failed();
+        const auto extra = session->extraPath;
+        const auto offset = session->extraOffsetUs();
         session.reset();
-        if (failed) showStatus("Recording interrupted. Check the OBS log and file: " + path);
-        else if (profile()["mkv"].toBool()) convert(path);
+        if (failed) showStatus("Recording interrupted. Check the OBS log and files: " + path + " " + extra);
+        else if (!extra.isEmpty() || profile()["mkv"].toBool()) convert(path, extra, offset);
         else showStatus("Saved " + path);
         refresh();
         return;
     }
     if (session->stopping) return;
+    if (session->interrupted()) {
+        session->stop();
+        refresh();
+        return;
+    }
     const auto seconds = ((pausedAt < 0 ? clock.elapsed() : pausedAt) - pausedMs) / 1000;
     const QStorageInfo disk(profile()["folder"].toString());
     if (disk.isReady() && disk.bytesAvailable() < 512LL * 1024 * 1024) {
@@ -543,18 +573,20 @@ void SourceRecordingDock::tick()
     }
     showStatus(QString("%1 %2:%3:%4  |  %5 chapters\n%6 MiB written  |  %7 GiB free")
         .arg(pausedAt < 0 ? "Recording" : "Paused").arg(seconds / 3600, 2, 10, QChar('0'))
-        .arg(seconds / 60 % 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0')).arg(chapters)
-        .arg(obs_output_get_total_bytes(session->output) / 1048576).arg(disk.bytesAvailable() / 1073741824));
+        .arg(seconds / 60 % 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0')).arg(session->chapterCount())
+        .arg(session->bytes() / 1048576).arg(disk.bytesAvailable() / 1073741824));
 }
 
-void SourceRecordingDock::convert(const QString &path)
+void SourceRecordingDock::convert(const QString &path, const QString &extra, int64_t offsetUs)
 {
-    const auto target = path.chopped(4) + ".mkv";
-    if (QStorageInfo(path).bytesAvailable() < QFileInfo(path).size() + 512LL * 1024 * 1024) {
-        showStatus("Not enough space for MKV. Kept " + path);
+    const auto target = path.chopped(4) + (profile()["mkv"].toBool() ? ".mkv" : "-merged.mp4");
+    const auto originals = extra.isEmpty() ? path : path + " and " + extra;
+    const auto required = QFileInfo(path).size() + (extra.isEmpty() ? 0 : QFileInfo(extra).size());
+    if (QStorageInfo(path).bytesAvailable() < required + 512LL * 1024 * 1024) {
+        showStatus("Not enough space to finalize. Kept " + originals);
         return;
     }
-    showStatus("Remuxing to MKV. Keep OBS open...");
+    showStatus("Combining tracks without re-encoding. Keep OBS open...");
     const auto names = [this](const QString &kind) {
         QStringList result;
         const auto tracks = profile()[kind].toArray();
@@ -562,15 +594,18 @@ void SourceRecordingDock::convert(const QString &path)
         return result;
     };
     const auto ok = std::make_shared<bool>(false);
-    remux = QThread::create([path, target, ok, video = names("video"), audio = names("audio")] {
-        *ok = RecordingSplitter::remuxMkv(path, target, video, audio);
+    remux = QThread::create([path, extra, offsetUs, target, ok, video = names("video"), audio = names("audio")] {
+        *ok = RecordingSplitter::remux(path, target, video, audio, extra, offsetUs);
     });
     remux->setParent(this);
-    connect(remux, &QThread::finished, this, [this, path, target, ok] {
+    connect(remux, &QThread::finished, this, [this, path, extra, originals, target, ok] {
         if (*ok && QFileInfo(target).size() > 0) {
-            showStatus(QFile::remove(path) ? "Saved " + target : "Saved MKV and retained " + path);
+            QString message = "Saved " + target;
+            for (const auto &file : {path, extra})
+                if (!file.isEmpty() && !QFile::remove(file)) message += "\nRetained " + file;
+            showStatus(message);
         } else {
-            showStatus("Remux failed. Kept " + path);
+            showStatus("Remux failed. Kept " + originals);
         }
         remux->deleteLater();
         remux = nullptr;
@@ -632,10 +667,14 @@ void SourceRecordingDock::eventCallback(obs_frontend_event event, void *data)
             dock->activateProfile();
         } else if (event == OBS_FRONTEND_EVENT_STREAMING_STARTED && dock->profile()["follow"].toBool() &&
                    obs_frontend_streaming_active()) {
-            dock->start(true);
-        } else if (event == OBS_FRONTEND_EVENT_STREAMING_STOPPING && dock->automatic && dock->session) {
-            dock->session->stop();
-            dock->refresh();
+            dock->start(Trigger::Streaming);
+        } else if (event == OBS_FRONTEND_EVENT_RECORDING_STARTED && dock->profile()["followRecording"].toBool() &&
+                   obs_frontend_recording_active()) {
+            dock->start(Trigger::Recording);
+        } else if ((event == OBS_FRONTEND_EVENT_STREAMING_STOPPING && dock->trigger == Trigger::Streaming) ||
+                   ((event == OBS_FRONTEND_EVENT_RECORDING_STOPPING || event == OBS_FRONTEND_EVENT_RECORDING_STOPPED) &&
+                    dock->trigger == Trigger::Recording)) {
+            dock->control(false);
         } else if (event == OBS_FRONTEND_EVENT_SCENE_CHANGED && dock->session && dock->profile()["scenes"].toBool()) {
             OBSSourceAutoRelease scene = obs_frontend_get_current_scene();
             if (scene) dock->chapter(QString::fromUtf8(obs_source_get_name(scene)));

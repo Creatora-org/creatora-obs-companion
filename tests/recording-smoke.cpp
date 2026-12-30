@@ -8,9 +8,13 @@
 #include <QJsonArray>
 #include <QThread>
 #include <QDebug>
+extern "C" {
+#include <libavformat/avformat.h>
+}
 #include <windows.h>
 #include <util/platform.h>
 #include <cmath>
+#include <thread>
 
 static bool testChapterHotkeys(RecordingSession &session)
 {
@@ -62,6 +66,54 @@ static void tones(obs_source_t *low, obs_source_t *high, int blocks)
         }
         os_sleepto_ns(packet.timestamp + 10000000ULL);
     }
+}
+
+static bool requestChapter(const char *json, const char *error = nullptr)
+{
+    OBSDataAutoRelease request = obs_data_create_from_json(json);
+    OBSDataAutoRelease response = obs_data_create();
+    // Vendor callbacks can arrive on a WebSocket worker thread.
+    std::thread worker([&] { RecordingSession::requestChapter(request, response, nullptr); });
+    worker.join();
+    return obs_data_get_bool(response, "created") == !error &&
+           QByteArray(obs_data_get_string(response, "error")) == (error ? error : "");
+}
+
+static bool hasChapter(const QString &path)
+{
+    AVFormatContext *file = nullptr;
+    if (avformat_open_input(&file, path.toUtf8().constData(), nullptr, nullptr) < 0) return false;
+    bool found = false;
+    for (unsigned i = 0; i < file->nb_chapters; ++i) {
+        const auto *tag = av_dict_get(file->chapters[i]->metadata, "title", nullptr, 0);
+        if (tag && QByteArray(tag->value) == "WebSocket highlight") found = true;
+    }
+    avformat_close_input(&file);
+    return found;
+}
+
+static bool verifyMerged(const QString &path, const QStringList &names, int videoCount)
+{
+    AVFormatContext *file = nullptr;
+    if (avformat_open_input(&file, path.toUtf8().constData(), nullptr, nullptr) < 0) return false;
+    const auto verify = [&] {
+        if (avformat_find_stream_info(file, nullptr) < 0 || !file->nb_chapters) return false;
+        int videos = 0, audio = 0;
+        for (unsigned i = 0; i < file->nb_streams; ++i) {
+            const auto *stream = file->streams[i];
+            if (stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) ++videos;
+            if (stream->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+            const auto *tag = av_dict_get(stream->metadata, path.endsWith(".mp4") ? "handler_name" : "title", nullptr, 0);
+            if (!tag || names.value(audio) != QString::fromUtf8(tag->value) ||
+                stream->codecpar->codec_id != AV_CODEC_ID_AAC) return false;
+            ++audio;
+        }
+        qInfo() << "Verified streams:" << videos << "video," << audio << "AAC," << file->nb_chapters << "chapters";
+        return videos == videoCount && audio == names.size();
+    };
+    const bool ok = verify();
+    avformat_close_input(&file);
+    return ok;
 }
 
 static bool record(const QString &folder, const QString &encoder, bool pause)
@@ -135,6 +187,15 @@ static bool record(const QString &folder, const QString &encoder, bool pause)
         mixes.append(QJsonObject{{"source", QString::fromUtf8(obs_source_get_uuid(source))},
                                  {"name", QString::fromUtf8(obs_source_get_name(source))}});
     }
+    const int requested = QCoreApplication::arguments().contains("--ten") ? 10 :
+                          QCoreApplication::arguments().contains("--seven") ? 7 : 0;
+    if (requested) {
+        while (mixes.size() < requested) {
+            auto track = mixes.at(mixes.size() - 2).toObject();
+            track["name"] = QString("Extra %1").arg(mixes.size() + 1);
+            mixes.append(track);
+        }
+    }
     OBSSceneAutoRelease live, away;
     OBSSourceAutoRelease transition;
     if (switchScenes) {
@@ -146,6 +207,8 @@ static bool record(const QString &folder, const QString &encoder, bool pause)
         obs_transition_set(transition, obs_scene_get_source(away));
         obs_set_output_source(0, transition);
     }
+    const bool remote = QCoreApplication::arguments().contains("--chapter-request");
+    if (remote && !requestChapter("{}", "not_recording")) return false;
     RecordingSession session;
     const auto error = session.start({{"folder", folder}, {"video", tracks}, {"audio", mixes},
                                       {"saveStorage", storage}});
@@ -160,13 +223,17 @@ static bool record(const QString &folder, const QString &encoder, bool pause)
     } else {
         tones(low, high, 150);
     }
-    const bool inserted = QCoreApplication::arguments().contains("--chapter-hotkeys")
+    if (remote && !requestChapter(R"({"chapterName":12})", "invalid_chapter_name")) return false;
+    const bool inserted = remote ? requestChapter(R"({"chapterName":"WebSocket highlight"})") :
+        QCoreApplication::arguments().contains("--chapter-hotkeys")
         ? testChapterHotkeys(session) : session.chapter("Test marker");
+    if (session.chapterCount() != 1) return false;
     if (session.canPause != pause) return false;
     if (pause) {
-        if (!obs_output_pause(session.output, true) || session.chapter("Paused")) return false;
+        if (!session.pause(true) || session.chapter("Paused")) return false;
+        if (remote && !requestChapter("{}", "paused")) return false;
         QThread::msleep(500);
-        if (!obs_output_pause(session.output, false)) return false;
+        if (!session.pause(false)) return false;
     }
     obs_source_set_muted(low, true);
     if (switchScenes) {
@@ -181,8 +248,24 @@ static bool record(const QString &folder, const QString &encoder, bool pause)
     }
     if (obs_source_get_audio_mixers(low) || obs_source_get_audio_mixers(high)) return false;
     session.stop();
+    if (remote && !requestChapter("{}", "not_recording")) return false;
     for (int i = 0; i < 100 && !session.finished(); ++i) QThread::msleep(50);
     if (switchScenes) obs_set_output_source(0, nullptr);
+    if (remote && !hasChapter(session.path)) return false;
+    if (requested && (session.extraPath.isEmpty() || mixes.size() != requested)) return false;
+    if (!session.extraPath.isEmpty()) {
+        QStringList video, audio;
+        for (const auto &track : tracks) video << track.toObject()["name"].toString();
+        for (const auto &track : mixes) audio << track.toObject()["name"].toString();
+        qInfo() << "Audio offset (us)" << session.extraOffsetUs();
+        for (const auto &suffix : {"-merged.mp4", "-merged.mkv"}) {
+            const auto target = session.path.chopped(4) + suffix;
+            if (!RecordingSplitter::remux(session.path, target, video, audio, session.extraPath, session.extraOffsetUs()))
+                return false;
+            if (!verifyMerged(target, audio, int(video.size())) || (remote && !hasChapter(target))) return false;
+            qInfo() << target;
+        }
+    }
     qInfo() << session.path;
     return inserted && session.finished() && !session.failed() && QFileInfo(session.path).size() > 0;
 }
@@ -192,7 +275,7 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     const auto mode = app.arguments().value(1);
     if (argc == 4 && mode == "--remux") {
-        return RecordingSplitter::remuxMkv(app.arguments().at(2), app.arguments().at(3),
+        return RecordingSplitter::remux(app.arguments().at(2), app.arguments().at(3),
             {"Program", "Scene", "Red"}, {"Mix 1", "Mix 2", "Mix 3", "Mix 4", "Low", "High"}) ? 0 : 1;
     }
     const bool all = mode == "--all-projects";

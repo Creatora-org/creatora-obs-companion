@@ -43,6 +43,7 @@ public:
     ~CreatoraCompanion() override;
     void shutdown();
     void registerDocks();
+    QString controlSourceRecording(bool start, const QString &subfolder = {}, const QString &prefix = {});
 private:
     QPointer<SourceRecordingDock> recording_;
     void registerViewers();
@@ -189,8 +190,8 @@ private:
     void pollPairing();
     void connectNow();
     void openSocket();
-    void refreshCredentials(bool andConnect);
-    void requestCredentialRefresh(bool andConnect);
+    void refreshCredentials();
+    void requestCredentialRefresh();
     void processCommand(const QJsonObject &command);
     void captureScreenshot(const QString &id, qint64 expiry, const QJsonObject &args);
     void takeScreenshot(const QString &id, qint64 expiry, const QJsonObject &args, std::shared_ptr<obs_source_t> showing);

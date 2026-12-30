@@ -8,6 +8,7 @@ class QLineEdit;
 class QComboBox;
 class QPushButton;
 class QLabel;
+class QTimer;
 class ChatDock final : public QTabWidget {
     Q_OBJECT
 public:
@@ -18,8 +19,9 @@ public:
                 const QString &id, const QString &authorId, const QString &room, const QStringList &badges = {});
     void badgeReady(const QString &key, const QString &title, const QImage &image);
     QWidget *composer(QWidget *parent);
-    void sent(const QString &error);
+    void sent(const QString &error, const QString &notice = {});
     void removeMessage(const QString &platform, const QString &room, const QString &id);
+    void showRaidControls(const QString &broadcaster);
     void setPanel(const QString &platform, QWidget *panel);
     static QIcon platformIcon(bool twitch);
     static void prepare(QTextBrowser *feed);
@@ -27,6 +29,7 @@ public:
 signals:
     void saveOptions(const QJsonObject &options);
     void moderate(const QString &platform, const QString &room, const QString &message, const QString &author, const QString &action, const QString &reason);
+    void openRaidControls(const QUrl &url);
     void sendChat(const QString &platform, const QString &text);
 private:
     struct Message {
@@ -44,6 +47,9 @@ private:
     QLineEdit *input_ = nullptr;
     QComboBox *target_ = nullptr;
     QPushButton *send_ = nullptr;
+    QPushButton *raid_ = nullptr;
+    QTimer *raidTimeout_ = nullptr;
+    QUrl raidUrl_;
     QLabel *error_ = nullptr;
     bool repaintPending_ = false;
     bool visible(const Message &message) const;

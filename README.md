@@ -69,11 +69,13 @@ These docks connect directly to Twitch and YouTube. They start when OBS finishes
 
 Twitch messages display channel and global badges. YouTube shows icons for owner, moderator, member and verified roles. To post, choose **Settings → Viewer → Chat access** for Twitch. Twitch offers **Send messages** (`user:write:chat`) or **Send messages and moderate**. In **All**, select a single destination. Platform tabs select it automatically. Press Enter or **Send**. A failed send keeps the draft.
 
-For optional moderation, choose **Send messages and moderate**, then switch on **Mod** in the dock. Hover over the icons for permanent ban, 60-second timeout, warning (Twitch only) and delete. Confirm each action or enter a warning reason. Twitch moderation adds `moderator:manage:chat_messages`, `moderator:manage:banned_users` and `moderator:manage:warnings`. Hosted YouTube sign-in is read-only. Only builds configured with a separate Google Desktop client can request `youtube.force-ssl` for moderation. That project requires its own review.
+To start a Twitch raid, select **Settings → Viewer → Twitch → Chat access → Send messages and raid** or **Send messages, moderate and raid** and authorize the broadcaster account. Both options request `channel:manage:raids`. In Twitch chat, enter `/raid channel` or `/raid @channel`. Companion requests a raid directly through Twitch. Click **Open Twitch raid controls** and select **Raid Now** in the broadcaster’s Twitch chat to send viewers early. Sign in as the broadcaster if prompted. **Open in browser** uses your regular browser session. Without OBS browser panel support, the button opens the browser directly. Otherwise the raid proceeds when Twitch’s 90-second countdown expires unless canceled. A failed request keeps the command in the composer.
+
+For optional moderation, choose **Send messages and moderate**, then switch on **Mod** in the dock. Hover over the icons for permanent ban, 60-second timeout, warning (Twitch only) and delete. Confirm each action or enter a warning reason. Twitch moderation adds `moderator:manage:chat_messages`, `moderator:manage:banned_users` and `moderator:manage:warnings`. For YouTube, **Settings → Viewer → YouTube → Chat access → Send messages and moderate** requests `youtube.force-ssl` for posting, deleting messages, timeouts and bans. With Chat enabled, **Send messages and moderate** is the default for Twitch and YouTube. Sign-in and reconnect reuse the last requested choice per OBS profile and provider, even after sign-out. Select **Read only** for viewing without sending or moderating. YouTube checks your channel role for moderation.
 
 Open **Settings → Viewer** and choose **Sign in with Twitch**. Approve access as the broadcaster in your usual browser. Chat requests `user:read:chat`. Events requests `moderator:read:followers`, `channel:read:subscriptions`, `bits:read` and `channel:read:redemptions`. If you enable additional features later, choose **Reconnect Twitch** to grant the additional permissions.
 
-Choose **Sign in with YouTube** to grant `youtube.readonly` for broadcast discovery and live chat. Without sign-in you can paste a public YouTube live link for the browser chat panel. No user-supplied app credentials are required.
+Choose **YouTube → Chat access → Read only** to grant `youtube.readonly` for broadcast discovery and live chat. Without sign-in you can paste a public YouTube live link for the browser chat panel. No user-supplied app credentials are required.
 
 The viewer uses the system browser and PKCE. It stores access tokens, refresh tokens, granted permissions and expiration times encrypted with Windows DPAPI for the current OBS profile. It renews sessions automatically. **Sign out** removes that provider’s saved login locally. For hosted YouTube, **Revoke Google access** revokes the grant across profiles and clears the current login on success. Use Google Account → Connections if revocation fails. Remove local logins on other profiles separately. The viewer does not read OBS OAuth tokens. The default YouTube flow uses Creatora for authorization, renewal and revocation only. Video and chat requests go directly to YouTube. If Creatora is offline, YouTube access lasts until the current access token expires.
 
@@ -93,19 +95,49 @@ Enable **Settings → Features → Source Recording** and open **Docks → Creat
 
 - Add up to ten video tracks from Program, scenes and individual video sources. Drag to reorder. Each track uses its own encoder. Choose an installed AV1, HEVC or H.264 encoder, bitrate target, output height and frame rate divisor. Hardware capacity can be lower than the OBS limit. Test the profile alongside your stream before a production recording.
 - Under **Video tracks**, check each source or scene that should record black frames while hidden on Program. Unchecked tracks keep recording. New tracks start unchecked. Existing tracks inherit the old profile setting until you save individual choices. Program and audio continue normally. Checked tracks use variable bitrate when supported. Preview alone does not count as visible. Sources covered by another layer or made transparent by a filter can still count as visible.
-- Under **Audio tracks**, choose up to six AAC tracks in any combination. **OBS mix** uses the assignments under **OBS → Advanced Audio Properties**. **Source** records a single audio input from the current scene collection, even when it is excluded from all OBS mixes. Choose **Off** to skip a slot. Leave a name blank to use the input label.
+- Under **Audio tracks**, choose up to ten AAC tracks in any combination. OBS provides six mixer buses. Use individual sources for additional independent inputs. **OBS mix** uses the assignments under **OBS → Advanced Audio Properties**. **Source** records a single audio input from the current scene collection, even when it is excluded from all OBS mixes. Choose **Off** to skip a slot. Leave a name blank to use the input label.
 - Individual tracks follow the source's filters, mute and volume. They stay connected across scene changes and record silence when the source supplies no audio. Selecting a source can keep it running while its scene is hidden. Companion leaves the OBS mix assignments unchanged.
 - Start manually or follow streaming. Add named chapters from the dock or automatically on program scene changes. Assign **Creatora: Toggle source recording** and **Creatora: Add recording chapter** under OBS hotkeys. Pause is available when every frame rate divisor is 1. OBS can miss the resume timestamp on divided tracks.
 - To bind a named chapter, open **Source Recording → Settings → Chapter hotkeys**, choose **Add label**, enter a name such as **Highlight**, and save. Under **OBS Settings → Hotkeys**, search for **Creatora: Chapter** and assign a shortcut to each label. Labels are shared across recording profiles. OBS saves shortcuts per OBS profile. Renaming a label keeps its shortcut. During recording, each press adds that chapter without clearing the manual title. Shortcuts are inactive while paused or finalizing.
-- Hybrid MP4 writes one file directly. MKV uses OBS's bundled FFmpeg libraries to copy the recorded MP4 tracks and chapters into MKV after stopping, without re-encoding. Allow space for both files and keep OBS open until conversion finishes. The temporary MP4 is removed after successful conversion and retained on failure.
+- With up to six audio tracks, Hybrid MP4 writes one file directly. With seven to ten, Companion uses OBS x264 for a small blank timing track in a second temporary Hybrid MP4. After stopping, it combines the audio and original video tracks into one MP4 or MKV and discards the timing track.
+- MKV and recordings with more than six audio tracks use OBS's bundled FFmpeg libraries to copy tracks and chapters without re-encoding. Allow space for the temporary recordings and the final file. Keep OBS open until conversion finishes. Temporary recordings are removed only after successful conversion.
 
 Stop before switching scene collections or closing OBS. Chapters depend on successful MP4 finalization. OBS may include a final marker named Dummy. If a source is missing, reselect it in the track editor.
+
+### Controlling Source Recording from JavaScript
+
+Enable **Source Recording** and select a recording profile. Send `StartRecord` or `StopRecord` through the same vendor API as chapters.
+
+```js
+await window.obsRequest("CallVendorRequest", {
+  vendorName: "creatora-companion",
+  requestType: "StartRecord"
+});
+```
+
+Use `StopRecord` to finish. Check `responseData.success` and `responseData.error`. Stop acknowledges the request while the dock finishes writing the file. A repeated start or stop never toggles the recorder. Check the dock for details on `start_failed`.
+
+To use existing calls, load [source-recording.js](examples/source-recording.js) after defining `window.obsRequest`, then call `const restore = window.useCreatoraRecording()`. It routes only `StartRecord`, `StopRecord` and `CreateRecordChapter` through Companion on this page. Call `restore()` to undo it. Other clients and the native OBS Record button keep their normal behavior.
+
+For simultaneous native and Companion recordings, enable **Follow OBS recording start/stop** in the Source Recording profile. This creates both recordings and is mutually exclusive with following streaming. An OBS stop only ends a Companion recording started by that follow option.
+
+To mark the current moment from JavaScript, use your existing OBS WebSocket client while Source Recording is running. The built-in `CreateRecordChapter` request targets OBS's own recording. Companion registers the same request name under its vendor ID.
+
+```js
+const result = await window.obsRequest("CallVendorRequest", {
+  vendorName: "creatora-companion",
+  requestType: "CreateRecordChapter",
+  requestData: { chapterName: action.Name_de }
+});
+```
+
+For clients returning the OBS request result, check `result.responseData.created`. A false result includes `responseData.error` with `not_recording`, `paused`, `invalid_chapter_name` or `chapter_failed`. Omit `chapterName` for automatic naming or provide a string of up to 256 UTF-16 code units. The marker appears in the finished MP4 or MKV.
 
 If your editor only imports the first video track, click **Split video files** in the dock and select a finished Companion MP4 or MKV. Splitting uses OBS's FFmpeg libraries automatically. The splitter copies each video and audio track without re-encoding into a new folder beside the original. Files use embedded track names, such as `OBS Program (VideoTrack 1).mp4` and `Microphone (AudioTrack 2).m4a`. Unnamed tracks keep numbered filenames. The original keeps its chapters. Import the files into your editor and line them up at the start of the timeline.
 
 ### Recording smoke test (Windows)
 
-Build the optional `recording-smoke` target with the same SDK as the plugin. Run from the OBS 33 runtime's `bin/64bit` directory with that directory and Qt on PATH. Pass an absolute output folder and an encoder ID, for example `recording-smoke.exe D:\Recordings obs_x264`. For NVENC, place the matching OBS `obs-nvenc-test.exe` beside the test executable. Add `--pause` to test pause and resume at full frame rate. Verify the resulting file with `ffprobe -show_streams -show_chapters`. Expect three videos (Program, scene, red source), four silent AAC mixes, two isolated tones (440 and 880 Hz) and a Test marker chapter. The lower tone mutes at the marker. Use `--sources-only` to omit the four mixes.
+Build the optional `recording-smoke` target with the same SDK as the plugin. Run from the OBS 33 runtime's `bin/64bit` directory with that directory and Qt on PATH. Pass an absolute output folder and an encoder ID, for example `recording-smoke.exe D:\Recordings obs_x264`. For NVENC, place the matching OBS `obs-nvenc-test.exe` beside the test executable. Add `--pause` to test pause and resume at full frame rate. Verify the resulting file with `ffprobe -show_streams -show_chapters`. Expect three videos (Program, scene, red source), four silent AAC mixes, two isolated tones (440 and 880 Hz) and a Test marker chapter. The lower tone mutes at the marker. Use `--sources-only` to omit the four mixes. Add `--seven` or `--ten` to fill seven or ten slots with the test tones and verify the MP4 and MKV track names, counts and chapters.
 
 Compare `--switch-scenes` with `--save-storage` to test a nested camera across scene changes and visibility toggles. With the legacy storage setting enabled, the camera should be black during the opening break, the hidden interval and the closing break. With `--mixed-storage`, the scene track should go black during breaks while the camera track stays red throughout. To test extraction, run `recording-smoke.exe --split <recording>`.
 

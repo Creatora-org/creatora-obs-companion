@@ -105,7 +105,7 @@ QString split(const QFileInfo &original, const QDir &destination, RecordingTimel
         const bool picture = stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
         if ((!picture && stream->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) ||
             (stream->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
-        if (video + audio >= 16) return "Unsupported recording layout. Select a Companion MP4 or MKV.";
+        if (video + audio >= 20) return "Unsupported recording layout. Select a Companion MP4 or MKV.";
         const auto label = trackFileName(stream, picture, picture ? ++video : ++audio);
         if (project) {
             if (picture && video == 1) {
@@ -161,32 +161,42 @@ QString split(const QFileInfo &original, const QDir &destination, RecordingTimel
 }
 } // namespace
 
-bool RecordingSplitter::remuxMkv(const QString &file, const QString &target,
-                                 const QStringList &video, const QStringList &audio)
+bool RecordingSplitter::remux(const QString &file, const QString &target, const QStringList &video,
+                              const QStringList &audio, const QString &extra, int64_t offsetUs)
 {
     // Publish only a complete file. QFile::rename refuses an existing destination.
     if (QFileInfo::exists(target) || video.isEmpty()) return false;
     QTemporaryDir stage(QFileInfo(target).dir().filePath(".remux-XXXXXX"));
     if (!stage.isValid()) return false;
-    const auto temp = stage.filePath("recording.mkv");
-    Input in;
-    if (!in.packet || avformat_open_input(&in.file, file.toUtf8().constData(), av_find_input_format("mov"), nullptr) < 0 ||
-        avformat_find_stream_info(in.file, nullptr) < 0) return false;
+    const bool mp4 = target.endsWith(".mp4", Qt::CaseInsensitive);
+    const auto temp = stage.filePath(mp4 ? "recording.mp4" : "recording.mkv");
+    Input in, side;
+    const auto open = [](Input &input, const QString &path) {
+        return input.packet && avformat_open_input(&input.file, path.toUtf8().constData(), av_find_input_format("mov"), nullptr) >= 0 &&
+               avformat_find_stream_info(input.file, nullptr) >= 0;
+    };
+    if (!open(in, file) || (!extra.isEmpty() && !open(side, extra))) return false;
     Track out;
-    if (avformat_alloc_output_context2(&out.mux, nullptr, "matroska", temp.toUtf8().constData()) < 0) return false;
-    std::vector<AVStream *> mapping(in.file->nb_streams);
+    if (avformat_alloc_output_context2(&out.mux, nullptr, mp4 ? "mp4" : "matroska", temp.toUtf8().constData()) < 0)
+        return false;
+    std::vector<AVStream *> mapping(in.file->nb_streams), additional(side.file ? side.file->nb_streams : 0);
     for (auto type : {AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO}) {
         const auto &names = type == AVMEDIA_TYPE_VIDEO ? video : audio;
         int index = 0;
-        for (unsigned i = 0; i < in.file->nb_streams; ++i) {
-            const auto *source = in.file->streams[i];
-            if (source->codecpar->codec_type != type || (source->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
-            if (index >= names.size()) return false;
-            auto *stream = out.addStream(source);
-            if (!stream || av_dict_set(&stream->metadata, "title", names[index++].toUtf8().constData(), 0) < 0)
-                return false;
-            stream->disposition = source->disposition;
-            mapping[i] = stream;
+        for (auto *input : {&in, &side}) {
+            if (!input->file || (input == &side && type == AVMEDIA_TYPE_VIDEO)) continue;
+            for (unsigned i = 0; i < input->file->nb_streams; ++i) {
+                const auto *source = input->file->streams[i];
+                if (source->codecpar->codec_type != type || (source->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+                if (index >= names.size()) return false;
+                auto *stream = out.addStream(source);
+                const auto label = names[index++].toUtf8();
+                if (!stream || av_dict_set(&stream->metadata, mp4 ? "handler_name" : "title", label.constData(), 0) < 0)
+                    return false;
+                stream->disposition = source->disposition;
+                if (input == &side) stream->disposition &= ~AV_DISPOSITION_DEFAULT;
+                (input == &in ? mapping : additional)[i] = stream;
+            }
         }
         if (index != names.size()) return false;
     }
@@ -205,23 +215,43 @@ bool RecordingSplitter::remuxMkv(const QString &file, const QString &target,
     if (avio_open(&out.mux->pb, temp.toUtf8().constData(), AVIO_FLAG_WRITE) < 0 ||
         avformat_write_header(out.mux, nullptr) < 0) return false;
     std::vector<bool> written(out.mux->nb_streams);
-    auto *packet = in.packet;
-    int read;
-    while ((read = av_read_frame(in.file, packet)) >= 0) {
-        if (QThread::currentThread()->isInterruptionRequested() || (packet->flags & AV_PKT_FLAG_CORRUPT)) return false;
-        const auto index = unsigned(packet->stream_index);
-        if (index >= mapping.size()) return false;
-        if (auto *stream = mapping[index]) {
-            av_packet_rescale_ts(packet, in.file->streams[index]->time_base, stream->time_base);
-            packet->stream_index = stream->index;
-            packet->pos = -1;
-            if (av_interleaved_write_frame(out.mux, packet) < 0) return false;
-            written[stream->index] = true;
+    // Keep only one packet pending per file, even for long recordings.
+    auto next = [](Input &input, const std::vector<AVStream *> &map, int64_t offset) {
+        if (!input.file) return AVERROR_EOF;
+        for (;;) {
+            if (QThread::currentThread()->isInterruptionRequested()) return AVERROR_EXIT;
+            auto *packet = input.packet;
+            const int read = av_read_frame(input.file, packet);
+            if (read < 0) return read;
+            const auto index = unsigned(packet->stream_index);
+            if (index >= map.size() || (packet->flags & AV_PKT_FLAG_CORRUPT)) return AVERROR_INVALIDDATA;
+            if (auto *stream = map[index]) {
+                av_packet_rescale_ts(packet, input.file->streams[index]->time_base, stream->time_base);
+                const auto shift = av_rescale_q(offset, AVRational{1, 1000000}, stream->time_base);
+                if (packet->pts != AV_NOPTS_VALUE) packet->pts += shift;
+                if (packet->dts != AV_NOPTS_VALUE) packet->dts += shift;
+                packet->stream_index = stream->index;
+                packet->pos = -1;
+                return 0;
+            }
+            av_packet_unref(packet);
         }
-        av_packet_unref(packet);
+    };
+    int first = next(in, mapping, 0), second = next(side, additional, offsetUs);
+    while (!first || !second) {
+        if ((first && first != AVERROR_EOF) || (second && second != AVERROR_EOF)) return false;
+        const bool useSide = first || (!second && av_compare_ts(side.packet->dts,
+            out.mux->streams[side.packet->stream_index]->time_base, in.packet->dts,
+            out.mux->streams[in.packet->stream_index]->time_base) < 0);
+        auto *packet = useSide ? side.packet : in.packet;
+        written[packet->stream_index] = true;
+        if (av_interleaved_write_frame(out.mux, packet) < 0) return false;
+        if (useSide) second = next(side, additional, offsetUs);
+        else first = next(in, mapping, 0);
     }
     for (bool present : written) if (!present) return false;
-    if (read != AVERROR_EOF || in.file->pb->error < 0 || av_write_trailer(out.mux) < 0 ||
+    if (first != AVERROR_EOF || second != AVERROR_EOF || in.file->pb->error < 0 ||
+        (side.file && side.file->pb->error < 0) || av_write_trailer(out.mux) < 0 ||
         out.mux->pb->error < 0 || avio_closep(&out.mux->pb) < 0) return false;
     return QFileInfo(temp).size() > 0 && QFile::rename(temp, target);
 }

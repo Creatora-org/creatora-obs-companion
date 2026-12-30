@@ -1,4 +1,5 @@
 #pragma once
+#include "broadcast-order.hpp"
 #include <QObject>
 #include <QImage>
 #include <QByteArray>
@@ -19,10 +20,11 @@ signals:
     void chatMessage(const QString &platform, const QString &time, const QString &author, const QString &text,
                      const QString &id, const QString &authorId, const QString &room, const QStringList &badges);
     void badgeReady(const QString &key, const QString &title, const QImage &image);
-    void sent(const QString &error);
+    void sent(const QString &error, const QString &notice = {});
     void removed(const QString &platform, const QString &room, const QString &id);
     void moderationError(const QString &reason);
     void chatSource(const QString &platform, const QString &panelUrl, bool native);
+    void raidControls(const QString &broadcaster);
     void twitchPermissions(const QStringList &missing);
     void unauthorized(bool twitch);
     void status(const QString &text);
@@ -30,6 +32,7 @@ signals:
 private:
     bool chat_, events_;
     QByteArray multistreamKeyDigest_;
+    YouTubeBroadcastEvents broadcasts_;
     QString twitch_, youtube_, apiKey_, videoId_, twitchStatus_, youtubeStatus_;
     QObject *twitchSession_ = nullptr, *youtubeSession_ = nullptr;
     void report();

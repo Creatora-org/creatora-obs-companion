@@ -26,3 +26,30 @@ inline QJsonArray newestBroadcasts(const QJsonArray &items)
     for (const auto &item : live) result.append(item);
     return result;
 }
+
+// Event state outlives the network session. Chat polling can reconnect independently.
+struct YouTubeBroadcastEvents {
+    QString active, title;
+    bool missing = false;
+
+    template<typename Notify>
+    void observe(const QString &id, const QString &name, const QString &started, Notify notify)
+    {
+        if (id.isEmpty() && !active.isEmpty() && !missing) {
+            missing = true;
+            return;
+        }
+        missing = false;
+        const auto now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        if (id != active && !active.isEmpty())
+            notify("stream.offline", now, "Broadcast ended · " + title, "broadcast:end:" + active);
+        if (!id.isEmpty() && id != active) {
+            const bool validStart = QDateTime::fromString(started, Qt::ISODate).isValid();
+            notify("stream.online", validStart ? started : now, "Broadcast live · " + name, "broadcast:start:" + id);
+        } else if (!id.isEmpty() && !name.isEmpty() && name != title) {
+            notify("channel.update", now, "Stream updated · " + name, QString{});
+        }
+        if (id != active || !name.isEmpty()) title = name;
+        active = id;
+    }
+};

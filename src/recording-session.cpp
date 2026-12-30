@@ -2,6 +2,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
+#include "recording-path.hpp"
 #include <QStorageInfo>
 #include <QTemporaryFile>
 #include <util/platform.h>
@@ -79,20 +80,20 @@ struct RecordingSession::SourceAudio {
         return true;
     }
 
-    QString open(const QJsonArray &tracks)
+    QString open(const QJsonArray &tracks, int base)
     {
         auto info = *audio_output_get_info(obs_get_audio());
         info.name = "Creatora source audio";
         info.input_callback = render;
         info.input_param = this;
-        for (int i = 0; i < tracks.size(); ++i) {
+        for (int i = base; i < tracks.size() && i < base + MAX_OUTPUT_AUDIO_ENCODERS; ++i) {
             const auto track = tracks[i].toObject();
             if (!track.contains("source")) continue;
             const auto uuid = track["source"].toString().toUtf8();
             OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.constData());
             if (!source || obs_source_removed(source) || !(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO))
                 return QString("Audio %1 (%2): source missing. Select another input.").arg(i + 1).arg(track["name"].toString());
-            auto &in = inputs[i];
+            auto &in = inputs[i - base];
             in.rate = info.samples_per_sec;
             in.channels = get_audio_channels(info.speakers);
             const auto offset = obs_source_get_sync_offset(source);
@@ -115,6 +116,19 @@ struct RecordingSession::SourceAudio {
 
     ~SourceAudio() { audio_output_close(output); }
 };
+
+namespace {
+// obs-websocket can call us off the UI thread. Only publish the active
+// source recorder, and detach it before stopping or releasing its output.
+std::mutex chapterMutex;
+RecordingSession *chapterTarget = nullptr;
+
+void detachChapters(RecordingSession *session)
+{
+    std::lock_guard lock(chapterMutex);
+    if (chapterTarget == session) chapterTarget = nullptr;
+}
+}
 
 RecordingSession::RecordingSession() = default;
 
@@ -143,15 +157,29 @@ RecordingSession::View::~View()
 
 void RecordingSession::stopped(void *data, calldata_t *cd)
 {
-    static_cast<RecordingSession *>(data)->result.store(int(calldata_int(cd, "code")));
+    const int code = int(calldata_int(cd, "code"));
+    if (code != OBS_OUTPUT_SUCCESS) static_cast<RecordingSession *>(data)->result.store(code);
+}
+
+// OBS rebases each output independently. Recover their common clock before remuxing.
+void RecordingSession::firstPacket(obs_output_t *, encoder_packet *packet, encoder_packet_time *, void *data)
+{
+    if (packet->type != OBS_ENCODER_AUDIO || packet->track_idx != 0) return;
+    auto &start = *static_cast<std::atomic<int64_t> *>(data);
+    if (!start.load()) start.store(packet->sys_dts_usec - packet->dts_usec);
 }
 
 RecordingSession::~RecordingSession()
 {
+    detachChapters(this);
     if (watchingProgram) obs_remove_tick_callback(updateVisibility, this);
-    if (!output) return;
-    signal_handler_disconnect(obs_output_get_signal_handler(output), "stop", stopped, this);
-    if (obs_output_active(output)) obs_output_force_stop(output);
+    for (auto *out : {output.Get(), extra.Get()}) {
+        if (!out) continue;
+        signal_handler_disconnect(obs_output_get_signal_handler(out), "stop", stopped, this);
+        if (extra) obs_output_remove_packet_callback(out, firstPacket, out == output.Get() ? &mainStart : &extraStart);
+        if (obs_output_active(out)) obs_output_force_stop(out);
+    }
+    extra = nullptr;
     output = nullptr;
 }
 
@@ -269,7 +297,7 @@ QString RecordingSession::start(const QJsonObject &profile)
     const auto tracks = profile["video"].toArray();
     const auto mixes = profile["audio"].toArray();
     if (tracks.isEmpty() || tracks.size() > MAX_OUTPUT_VIDEO_ENCODERS ||
-        mixes.isEmpty() || mixes.size() > MAX_OUTPUT_AUDIO_ENCODERS)
+        mixes.isEmpty() || mixes.size() > maxAudioTracks)
         return "Choose at least one video and one audio track within the OBS track limits.";
     const auto folder = profile["folder"].toString();
     if (folder.isEmpty() || !QDir(folder).exists()) return "Choose an existing recording folder.";
@@ -278,8 +306,10 @@ QString RecordingSession::start(const QJsonObject &profile)
     QTemporaryFile file(QDir(folder).filePath(QDateTime::currentDateTime().toString(
         "'Creatora 'yyyy-MM-dd HH-mm-ss'-XXXXXX.mp4'")));
     if (!file.open()) return "Cannot create recording in this folder.";
-    path = file.fileName();
     file.close();
+    const auto namingError = applyRecordingName(file, profile);
+    if (!namingError.isEmpty()) return namingError;
+    path = file.fileName();
     OBSDataAutoRelease settings = obs_data_create();
     obs_data_set_string(settings, "path", path.toUtf8().constData());
     output = obs_output_create("mp4_output", "Creatora Source Recording", settings, nullptr);
@@ -294,6 +324,31 @@ QString RecordingSession::start(const QJsonObject &profile)
                                                                         : QString("Select an available encoder.");
         if (!error.isEmpty()) return QString("Video %1 (%2): %3").arg(i + 1).arg(track["name"].toString(), error);
     }
+    // A native OBS output has six AAC slots. A second Hybrid MP4 clocks
+    // the remaining tracks against a small blank view, discarded at remux.
+    static_assert(MAX_OUTPUT_AUDIO_ENCODERS <= MAX_AUDIO_MIXES && maxAudioTracks <= 2 * MAX_OUTPUT_AUDIO_ENCODERS);
+    QTemporaryFile sidecar(path.chopped(4) + "-audio-XXXXXX.mp4");
+    if (mixes.size() > MAX_OUTPUT_AUDIO_ENCODERS) {
+        if (!sidecar.open()) return "Cannot create extra audio recording.";
+        extraPath = sidecar.fileName();
+        sidecar.close();
+        OBSDataAutoRelease extraSettings = obs_data_create();
+        obs_data_set_string(extraSettings, "path", extraPath.toUtf8().constData());
+        extra = obs_output_create("mp4_output", "Creatora extra audio", extraSettings, nullptr);
+        auto &view = views.emplace_back(std::make_unique<View>());
+        obs_video_info info{};
+        if (!extra || !view->handle || !obs_get_video_info(&info)) return "Cannot initialize extra audio output.";
+        info.base_width = info.base_height = info.output_width = info.output_height = 64;
+        auto *video = obs_view_add2(view->handle, &info);
+        OBSDataAutoRelease clockSettings = obs_data_create();
+        obs_data_set_int(clockSettings, "bitrate", 32);
+        obs_data_set_string(clockSettings, "preset", "ultrafast");
+        obs_data_set_string(clockSettings, "tune", "zerolatency");
+        OBSEncoderAutoRelease clock = obs_video_encoder_create("obs_x264", "Audio clock", clockSettings, nullptr);
+        if (!video || !clock) return "Tracks 7-10 require the OBS x264 encoder.";
+        obs_encoder_set_video(clock, video);
+        obs_output_set_video_encoder2(extra, clock, 0);
+    }
     const auto audio = recordingEncoders(OBS_ENCODER_AUDIO);
     if (audio.isEmpty() || !obs_get_audio()) return "OBS AAC encoder or audio unavailable.";
     const auto id = audio.contains("ffmpeg_aac") ? QByteArray("ffmpeg_aac") : audio.first().toUtf8();
@@ -302,19 +357,23 @@ QString RecordingSession::start(const QJsonObject &profile)
     for (int i = 0; i < mixes.size(); ++i) {
         const auto mix = mixes[i].toObject();
         const bool direct = mix.contains("source");
-        if (direct && !sourceAudio) {
-            sourceAudio = std::make_unique<SourceAudio>();
-            const auto error = sourceAudio->open(mixes);
+        const int slot = i % MAX_OUTPUT_AUDIO_ENCODERS;
+        const bool overflow = i >= MAX_OUTPUT_AUDIO_ENCODERS;
+        auto *out = overflow ? extra.Get() : output.Get();
+        auto &bus = overflow ? extraAudio : sourceAudio;
+        if (direct && !bus) {
+            bus = std::make_unique<SourceAudio>();
+            const auto error = bus->open(mixes, i - slot);
             if (!error.isEmpty()) return error;
         }
-        const int mixer = direct ? i : mix["mixer"].toInt(-1);
+        const int mixer = direct ? slot : mix["mixer"].toInt(-1);
         if (mixer < 0 || mixer >= MAX_AUDIO_MIXES) return "Invalid OBS audio mixer.";
         const auto name = mix["name"].toString().toUtf8();
         OBSEncoderAutoRelease encoder = obs_audio_encoder_create(id.constData(), name.constData(), params, mixer, nullptr);
         if (!encoder) return QString("Cannot create AAC encoder for mixer %1.").arg(mixer + 1);
-        obs_encoder_set_audio(encoder, direct ? sourceAudio->output : obs_get_audio());
-        obs_output_set_audio_encoder(output, encoder, i);
-        if (obs_output_get_audio_encoder(output, i) != encoder.Get()) return "Audio track rejected by OBS.";
+        obs_encoder_set_audio(encoder, direct ? bus->output : obs_get_audio());
+        obs_output_set_audio_encoder(out, encoder, slot);
+        if (obs_output_get_audio_encoder(out, slot) != encoder.Get()) return "Audio track rejected by OBS.";
     }
     if (std::any_of(views.begin(), views.end(), [](const auto &view) { return view->source.Get() != nullptr; })) {
         updateVisibility(this, 0);
@@ -322,31 +381,82 @@ QString RecordingSession::start(const QJsonObject &profile)
         watchingProgram = true;
     }
     signal_handler_connect(obs_output_get_signal_handler(output), "stop", stopped, this);
-    if (!obs_output_start(output))
+    if (extra) {
+        signal_handler_connect(obs_output_get_signal_handler(extra), "stop", stopped, this);
+        obs_output_add_packet_callback(output, firstPacket, &mainStart);
+        obs_output_add_packet_callback(extra, firstPacket, &extraStart);
+        if (!obs_output_initialize_encoders(output, 0) || !obs_output_start(extra))
+            return "Cannot start extra audio recording. Check OBS encoder availability.";
+    }
+    if (!obs_output_start(output)) {
+        if (extra) obs_output_force_stop(extra);
         return "Recording failed. Check encoder capacity and OBS log. " + QString::fromUtf8(obs_output_get_last_error(output));
+    }
+    sidecar.setAutoRemove(false);
     file.setAutoRemove(false);
+    std::lock_guard lock(chapterMutex);
+    chapterTarget = this;
     return {};
 }
 
 bool RecordingSession::chapter(const QString &name)
 {
-    if (stopping || finished() || obs_output_paused(output)) return false;
+    if (stopping || !obs_output_active(output) || obs_output_paused(output)) return false;
     calldata_t data{};
     calldata_set_string(&data, "chapter_name", name.toUtf8().constData());
     const bool ok = proc_handler_call(obs_output_get_proc_handler(output), "add_chapter", &data);
     calldata_free(&data);
+    if (ok) ++chapters;
     return ok;
+}
+
+void RecordingSession::requestChapter(obs_data_t *request, obs_data_t *response, void *)
+{
+    obs_data_set_bool(response, "created", false);
+    QString name;
+    if (auto *item = obs_data_item_byname(request, "chapterName")) {
+        const bool valid = obs_data_item_gettype(item) == OBS_DATA_STRING;
+        if (valid) name = QString::fromUtf8(obs_data_item_get_string(item)).trimmed();
+        obs_data_item_release(&item);
+        if (!valid || name.size() > 256) {
+            obs_data_set_string(response, "error", "invalid_chapter_name");
+            return;
+        }
+    }
+    std::lock_guard lock(chapterMutex);
+    if (!chapterTarget || !obs_output_active(chapterTarget->output))
+        obs_data_set_string(response, "error", "not_recording");
+    else if (obs_output_paused(chapterTarget->output))
+        obs_data_set_string(response, "error", "paused");
+    else if (!chapterTarget->chapter(name))
+        obs_data_set_string(response, "error", "chapter_failed");
+    else
+        obs_data_set_bool(response, "created", true);
+}
+
+bool RecordingSession::pause(bool paused)
+{
+    if (!canPause || !obs_output_pause(output, paused)) return false;
+    if (!extra || obs_output_pause(extra, paused)) return true;
+    // Do not continue recording two diverging timelines.
+    result.store(OBS_OUTPUT_ERROR);
+    stop();
+    return false;
 }
 
 void RecordingSession::stop()
 {
     if (stopping || finished()) return;
+    detachChapters(this);
+    if (interrupted()) result.store(OBS_OUTPUT_ERROR);
     stopping = true;
     if (obs_output_paused(output)) obs_output_pause(output, false);
-    obs_output_stop(output);
+    if (extra && obs_output_paused(extra)) obs_output_pause(extra, false);
+    if (extra && obs_output_active(extra)) obs_output_stop(extra);
+    if (obs_output_active(output)) obs_output_stop(output);
 }
 
 bool RecordingSession::finished() const
 {
-    return !obs_output_active(output);
+    return !obs_output_active(output) && (!extra || !obs_output_active(extra));
 }
