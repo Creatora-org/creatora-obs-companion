@@ -43,6 +43,20 @@ Open **Creatora Companion → Settings → Status bar** to choose which metrics 
 
 Open **Creatora Companion → Settings → Features** to enable or disable modules while OBS is running. Open enabled panels from the OBS **Docks** menu. Stop active destinations and finish recordings, splits and remuxes before disabling those features. Changing Allowed files briefly reconnects Companion to refresh the server inventory.
 
+Enable **Auto reconnect main stream** under **Features**, then open **Auto reconnect main stream** in the settings sidebar. The initial delay (2 seconds) and maximum retries (60) override the OBS profile from the next stream start. OBS increases the delay on repeated failures. **Unlimited retries** uses the highest count OBS accepts. **Stop Streaming** cancels retries. With the feature off, OBS uses its own settings. Separate Multistream destinations keep their own retry settings.
+
+**Reconnect after Twitch disconnect** is on by default. Turning it off disables retries for Twitch, including network drops. OBS cannot distinguish a network failure from a server disconnect. A normal stop or a service rejecting the stream may end the broadcast.
+
+For optional alerts, connect Creatora Bot and grant the paired device **Stream-Abbrüche im Twitch-Chat melden** in the Creatora dashboard. This permission allows the device to supply chat text. Enable **Send a Twitch chat alert through Creatora Bot** in Companion. Edit each message locally using one line of up to 500 characters. Clearing a field restores its default.
+
+OBS reports a disconnect without identifying the cause. Companion estimates which message to send when OBS starts retrying a Twitch stream.
+
+- **Internet outage** applies when the system reports no internet, the Creatora connection recently dropped, or a connected Creatora server does not answer a ping within three seconds.
+- **Twitch disconnect** applies when Creatora replies and the system does not report an outage. This can also indicate a problem on the route to Twitch.
+- **Unclear cause** applies when the checks disagree or there is insufficient evidence.
+
+The bot sends one message per outage, at most once per minute. If Companion loses its server connection, it can report the outage when it reconnects, up to two minutes after stream recovery. Stopping the stream clears pending alerts. Alerts require the updated server and never fall back to the broadcaster account.
+
 **Settings → Updates** shows the running OBS and Qt versions and the selected Windows package. Signed updates can download in the background and install when OBS exits. Use **Restart OBS and update** when all outputs are idle. If no trusted matching package is available, check the linked release notes for manual installation. The existing plugin stays in place.
 
 ### Chat and Events

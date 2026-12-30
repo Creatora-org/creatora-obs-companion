@@ -14,6 +14,9 @@ CompanionIo::CompanionIo()
         network_ = new QNetworkAccessManager(worker_);
         socket_ = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, worker_);
         socket_->setMaxAllowedIncomingMessageSize(32768);
+        connect(socket_, &QWebSocket::pong, this, [this](quint64, const QByteArray &id) {
+            if (!stopped_) emit pong(id);
+        });
         connect(socket_, &QWebSocket::stateChanged, this, [this](QAbstractSocket::SocketState state) {
             if (stopped_) return;
             const auto previous = state_;
@@ -70,6 +73,14 @@ void CompanionIo::close()
     if (stopped_ || state_ == QAbstractSocket::UnconnectedState || state_ == QAbstractSocket::ClosingState) return;
     state_ = QAbstractSocket::ClosingState;
     QMetaObject::invokeMethod(worker_, [this] { socket_->abort(); }, Qt::QueuedConnection);
+}
+
+void CompanionIo::ping(const QByteArray &id)
+{
+    if (stopped_ || state_ != QAbstractSocket::ConnectedState) return;
+    QMetaObject::invokeMethod(worker_, [this, id] {
+        if (socket_->state() == QAbstractSocket::ConnectedState) socket_->ping(id);
+    }, Qt::QueuedConnection);
 }
 
 void CompanionIo::sendTextMessage(const QString &message)

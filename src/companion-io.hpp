@@ -31,6 +31,7 @@ public:
     void open(const QNetworkRequest &request);
     void close();
     void sendTextMessage(const QString &message);
+    void ping(const QByteArray &id);
     QAbstractSocket::SocketState state() const { return state_; }
     quint64 request(const QNetworkRequest &request, const QByteArray &body, int timeout, qint64 limit,
                     std::function<void(CompanionResponse)> done);
@@ -39,6 +40,7 @@ public:
 signals:
     void connected();
     void disconnected();
+    void pong(const QByteArray &id);
     void messageReceived(const QJsonObject &message);
 
 private:

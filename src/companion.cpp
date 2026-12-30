@@ -42,6 +42,7 @@
 #include <QStringList>
 #include <QLabel>
 #include <QLineEdit>
+#include <QNetworkInformation>
 #include <QListWidget>
 #include <QMap>
 #include <QMenu>
@@ -69,6 +70,7 @@
 #include <QTableWidget>
 #include <QPointer>
 #include <QUuid>
+#include <limits>
 #include <QByteArray>
 #include <QUrlQuery>
 #ifdef Q_OS_WIN
@@ -850,18 +852,21 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     auto *viewerPage = new QWidget(pages);
     auto *viewerLayout = new QVBoxLayout(viewerPage);
     viewerLayout->setContentsMargins(0, 0, 0, 0);
-    auto *hint = new QLabel("Changes apply immediately. Open enabled docks from the OBS Docks menu.", features);
+    auto *hint = new QLabel("Open enabled docks from the OBS Docks menu. Auto reconnect applies from the next stream start. Other changes apply immediately.", features);
     hint->setWordWrap(true);
     choices->addWidget(hint);
     auto config = companionSettings();
     const bool upgrading = config && (config->contains("url") || config->contains("encrypted_credentials"));
-    for (QString name : QStringList{"Chat", "Events", "Multistream", "Source Recording", "Allowed files", "Stream automation", "Applications", "Status bar"}) {
+    for (QString name : QStringList{"Chat", "Events", "Multistream", "Source Recording", "Allowed files", "Stream automation", "Auto reconnect main stream", "Applications", "Status bar"}) {
         const bool dock = name == "Chat" || name == "Events" || name == "Multistream" || name == "Source Recording";
         auto *box = new QCheckBox(dock ? name + " (as separate dock)" : name, features);
+        const bool reconnect = name == "Auto reconnect main stream";
+        if (reconnect)
+            box->setToolTip("Configure automatic retries and Twitch chat alerts in the settings sidebar.");
         choices->addWidget(box);
         const auto key = "features/" + name;
         const bool legacy = name == "Multistream" ? config && config->contains("encrypted_multistream")
-            : upgrading && name != "Chat" && name != "Events" && name != "Source Recording";
+            : upgrading && !reconnect && name != "Chat" && name != "Events" && name != "Source Recording";
         if (config && !config->contains(key)) config->setValue(key, legacy);
         if (config && config->value(key).toBool()) {
             features_.insert(name);
@@ -1029,6 +1034,7 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     fileButtons->addWidget(removeFileButton);
     filesLayout->addLayout(fileButtons);
     const int automationPage = addPage(buildAutomationTab(pages), "Stream automation");
+    addPage(buildReconnectTab(pages), "Auto reconnect main stream");
     applications_ = new CompanionApplications(pages);
     // Stop the worker before loading saved programs, so disabled profiles
     // are preserved without scanning or closing any applications.
@@ -1212,7 +1218,9 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
         socket_.sendTextMessage(QString::fromUtf8(QJsonDocument(hello).toJson(QJsonDocument::Compact)));
     });
     connect(&socket_, &CompanionIo::disconnected, this, [this] {
+        if (helloAccepted_ && desiredConnected_) connectionLost_.start();
         helloAccepted_ = false;
+        updateOutageStatus();
         controlSnapshotTimer_.stop();
         controlAudioMeters_.clear();
         applications_->setRemoteConnected(false);
@@ -1244,6 +1252,9 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
             streamStartReports_ = payload.value("stream_start_reports").toBool();
             if (obs_frontend_streaming_active()) reportStreamStart();
             grantedPermissions_ = payload.value("permissions").toArray();
+            outageSupported_ = payload.value("custom_outage_messages").toBool();
+            updateOutageStatus();
+            sendOutage();
             applications_->setRemoteConnected(features_.contains("Applications") && grantedPermissions_.contains(QJsonValue(QStringLiteral("application.manage"))));
             setStatus("Connected");
             if (payload.value("device_info").toBool()) {
@@ -1275,6 +1286,15 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
                 sendControlSnapshot();
                 controlSnapshotTimer_.start(1200);
             }
+        } else if (payload.value("type").toString() == "stream.outage.result" && helloAccepted_) {
+            if (!outageId_.isEmpty() && payload.value("id").toString() == outageId_) {
+                outageId_.clear();
+                if (payload.value("status").toString() == "invalid")
+                    outageStatus_->setText("Use a single line of up to 500 characters for each alert.");
+                else if (payload.value("status").toString() == "failed")
+                    outageStatus_->setText("Creatora Bot could not send the alert. Check the Twitch bot connection.");
+                else updateOutageStatus();
+            }
         } else if (payload.value("type").toString() == "stream.automation" && helloAccepted_) {
             if (features_.contains("Stream automation")) receiveAutomation(payload);
         } else if (payload.value("type").toString() == "stream.relays" && helloAccepted_) {
@@ -1304,6 +1324,7 @@ void CreatoraCompanion::shutdown()
 {
     if (shuttingDown_) return;
     shuttingDown_ = true;
+    clearReconnect();
     installOnExit();
     viewerTimer_.stop();
     if (twitchLogin_) twitchLogin_->load({}, {});
@@ -1888,6 +1909,231 @@ void CreatoraCompanion::applyBitrate(double kbps)
     }
 }
 
+QWidget *CreatoraCompanion::buildReconnectTab(QWidget *parent)
+{
+    auto *page = new QWidget(parent);
+    auto *layout = new QVBoxLayout(page);
+    auto *hint = new QLabel("Retry settings override the OBS profile for the next main stream. "
+                            "OBS increases the delay after repeated failures. Stop Streaming cancels retries.", page);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    auto *form = new QFormLayout;
+    layout->addLayout(form);
+    auto settings = companionSettings();
+    auto number = [&](QString key, int fallback, int maximum) {
+        auto *box = new QSpinBox(page);
+        box->setRange(1, maximum);
+        box->setValue(settings ? settings->value(key, fallback).toInt() : fallback);
+        connect(box, &QSpinBox::valueChanged, this, [key](int value) {
+            if (auto config = companionSettings()) config->setValue(key, value);
+        });
+        return box;
+    };
+    auto option = [&](QString key, QString label, bool fallback) {
+        auto *box = new QCheckBox(label, page);
+        box->setChecked(settings ? settings->value(key, fallback).toBool() : fallback);
+        connect(box, &QCheckBox::toggled, this, [key](bool checked) {
+            if (auto config = companionSettings()) config->setValue(key, checked);
+        });
+        layout->addWidget(box);
+        return box;
+    };
+    retryDelay_ = number("reconnect/delay", 2, 900);
+    retryDelay_->setSuffix(" s");
+    form->addRow("Initial retry delay", retryDelay_);
+    retryLimit_ = number("reconnect/limit", 60, 10000);
+    form->addRow("Maximum retries", retryLimit_);
+    unlimitedRetries_ = option("reconnect/unlimited", "Unlimited retries", false);
+    retryLimit_->setDisabled(unlimitedRetries_->isChecked());
+    connect(unlimitedRetries_, &QCheckBox::toggled, retryLimit_, &QWidget::setDisabled);
+    retryTwitch_ = option("reconnect/twitch", "Reconnect after Twitch disconnect", true);
+    retryTwitch_->setToolTip("Turning this off disables all retries for Twitch, including network drops.");
+    alertChat_ = option("reconnect/chat", "Send a Twitch chat alert through Creatora Bot", false);
+    alertChat_->setEnabled(retryTwitch_->isChecked());
+    connect(retryTwitch_, &QCheckBox::toggled, alertChat_, &QWidget::setEnabled);
+    auto *messages = new QFormLayout;
+    messages->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    layout->addLayout(messages);
+    auto message = [&](QString key, QString label, QString fallback) {
+        auto *edit = new QLineEdit(page);
+        edit->setMaxLength(500);
+        edit->setPlaceholderText(fallback);
+        edit->setText(settings ? settings->value(key, fallback).toString() : fallback);
+        edit->setCursorPosition(0);
+        edit->setToolTip("Up to 500 characters. Clear the field to use the default message.");
+        connect(edit, &QLineEdit::editingFinished, this, [edit, key, fallback] {
+            const auto text = edit->text().trimmed();
+            edit->setText(text.isEmpty() ? fallback : text);
+            if (auto config = companionSettings()) config->setValue(key, edit->text());
+        });
+        messages->addRow(label, edit);
+        return edit;
+    };
+    internetMessage_ = message("reconnect/internetMessage", "Internet outage",
+        "Our internet connection dropped. Thanks for hanging in there!");
+    hostMessage_ = message("reconnect/hostMessage", "Twitch disconnect",
+        "The stream lost its connection to Twitch. We're reconnecting!");
+    unknownMessage_ = message("reconnect/unknownMessage", "Unclear cause",
+        "The stream connection was interrupted. Thanks for your patience while it recovers!");
+    auto *note = new QLabel("OBS does not report who disconnected. Companion estimates the cause using "
+                            "network status and a connection check to Creatora.", page);
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    connect(&socket_, &CompanionIo::pong, this, [this](const QByteArray &id) {
+        if (!outageId_.isEmpty() && id == outageId_.toLatin1()) classifyOutage(true);
+    });
+    outageStatus_ = new QLabel(page);
+    outageStatus_->setWordWrap(true);
+    outageStatus_->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    connect(outageStatus_, &QLabel::linkActivated, this, [this](const QString &) {
+        if (!isSecureEndpoint()) return;
+        QUrl settingsUrl(baseUrl_);
+        settingsUrl.setQuery("accountSection=companion");
+        settingsUrl.setFragment("account");
+        QDesktopServices::openUrl(settingsUrl);
+    });
+    layout->addWidget(outageStatus_);
+    connect(alertChat_, &QCheckBox::toggled, this, &CreatoraCompanion::updateOutageStatus);
+    connect(retryTwitch_, &QCheckBox::toggled, this, &CreatoraCompanion::updateOutageStatus);
+    updateOutageStatus();
+    layout->addStretch();
+    return page;
+}
+
+void CreatoraCompanion::updateOutageStatus()
+{
+    for (auto *edit : {internetMessage_, hostMessage_, unknownMessage_})
+        edit->setEnabled(alertChat_->isChecked() && retryTwitch_->isChecked());
+    if (!alertChat_->isChecked() || !retryTwitch_->isChecked()) {
+        outageId_.clear();
+        outageStatus_->clear();
+    } else if (!helloAccepted_) {
+        outageStatus_->setText("Connect Companion to Creatora to deliver alerts.");
+    } else if (!grantedPermissions_.contains(QJsonValue(QStringLiteral("stream.alert")))) {
+        outageStatus_->setText("Open <a href=\"companion\">Companion App settings</a>, select "
+                               "<b>Bearbeiten</b> for this device, enable <b>Stream-Abbrüche im Twitch-Chat melden</b> "
+                               "and save.");
+    } else if (!outageSupported_) {
+        outageStatus_->setText("Alerts require an updated Creatora server with Twitch chat enabled.");
+    } else {
+        outageStatus_->setText("One alert per interruption in the paired Twitch channel, at most once per minute.");
+    }
+}
+
+void CreatoraCompanion::configureReconnect()
+{
+    clearReconnect();
+    if (!features_.contains("Auto reconnect main stream")) return;
+    auto *output = obs_frontend_get_streaming_output();
+    if (!output) return;
+    // Enhanced Broadcasting may replace the output service with a custom RTMP
+    // endpoint. The frontend still knows the selected provider.
+    auto *service = obs_frontend_get_streaming_service();
+    std::unique_ptr<obs_data_t, decltype(&obs_data_release)> settings(
+        service ? obs_service_get_settings(service) : nullptr, obs_data_release);
+    const auto host = settings ? QUrl(QString::fromUtf8(obs_data_get_string(settings.get(), "server"))).host() : QString{};
+    const bool twitch = settings && (QString::fromUtf8(obs_data_get_string(settings.get(), "service"))
+        .compare("Twitch", Qt::CaseInsensitive) == 0 || host.endsWith(".twitch.tv") || host.endsWith(".contribute.live-video.net"));
+    // OBS reloads its profile immediately before every start. Keep Stop Streaming
+    // and backoff in libobs, which accepts only a finite signed retry count.
+    const int limit = unlimitedRetries_->isChecked() ? std::numeric_limits<int>::max() : retryLimit_->value();
+    obs_output_set_reconnect_settings(output, twitch && !retryTwitch_->isChecked() ? 0 : limit, retryDelay_->value());
+    if (!twitch || !retryTwitch_->isChecked()) {
+        obs_output_release(output);
+        return;
+    }
+    watchedOutput_ = output;
+    QNetworkInformation::loadDefaultBackend();
+    auto *handler = obs_output_get_signal_handler(output);
+    signal_handler_connect(handler, "reconnect", reconnectAttempt, this);
+    signal_handler_connect(handler, "reconnect_success", reconnectSuccess, this);
+}
+
+void CreatoraCompanion::clearReconnect()
+{
+    if (!watchedOutput_) return;
+    auto *handler = obs_output_get_signal_handler(watchedOutput_);
+    signal_handler_disconnect(handler, "reconnect", reconnectAttempt, this);
+    signal_handler_disconnect(handler, "reconnect_success", reconnectSuccess, this);
+    ++watchGeneration_;
+    obs_output_release(watchedOutput_);
+    watchedOutput_ = nullptr;
+    outageActive_ = false;
+    outageId_.clear();
+}
+
+void CreatoraCompanion::reconnectAttempt(void *data, calldata_t *)
+{
+    auto *self = static_cast<CreatoraCompanion *>(data);
+    QMetaObject::invokeMethod(self, [self, generation = self->watchGeneration_] {
+        if (generation != self->watchGeneration_ || self->outageActive_) return;
+        self->outageActive_ = true;
+        if (!self->alertChat_->isChecked() || !self->retryTwitch_->isChecked() || self->deviceId_.isEmpty()) return;
+        self->outageDevice_ = self->deviceId_;
+        self->outageId_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        self->outageMessage_.clear();
+        if (!self->helloAccepted_) {
+            self->classifyOutage(false, false);
+            return;
+        }
+        // A connected socket can be stale during a network failure.
+        self->socket_.ping(self->outageId_.toLatin1());
+        QTimer::singleShot(3000, self, [self, id = self->outageId_] {
+            if (self->outageId_ == id) self->classifyOutage(false);
+        });
+    }, Qt::QueuedConnection);
+}
+
+void CreatoraCompanion::reconnectSuccess(void *data, calldata_t *)
+{
+    auto *self = static_cast<CreatoraCompanion *>(data);
+    QMetaObject::invokeMethod(self, [self, generation = self->watchGeneration_] {
+        if (generation != self->watchGeneration_) return;
+        self->outageActive_ = false;
+        self->sinceRecovery_.start();
+    }, Qt::QueuedConnection);
+}
+
+namespace {
+enum class OutageCause { Internet, Twitch, Unknown };
+constexpr OutageCause outageCause(bool offline, bool lostConnection, bool receivedPong)
+{
+    if (receivedPong) return offline ? OutageCause::Unknown : OutageCause::Twitch;
+    return offline || lostConnection ? OutageCause::Internet : OutageCause::Unknown;
+}
+static_assert(outageCause(false, false, true) == OutageCause::Twitch);
+static_assert(outageCause(true, false, false) == OutageCause::Internet);
+static_assert(outageCause(false, true, false) == OutageCause::Internet);
+static_assert(outageCause(false, false, false) == OutageCause::Unknown);
+static_assert(outageCause(true, false, true) == OutageCause::Unknown);
+}
+
+void CreatoraCompanion::classifyOutage(bool receivedPong, bool attemptedPing)
+{
+    if (!outageMessage_.isEmpty()) return;
+    using Reachability = QNetworkInformation::Reachability;
+    const auto *network = QNetworkInformation::instance();
+    const auto state = network ? network->reachability() : Reachability::Unknown;
+    const bool offline = state == Reachability::Disconnected || state == Reachability::Local ||
+                         state == Reachability::Site;
+    const bool simultaneousLoss = connectionLost_.isValid() && !connectionLost_.hasExpired(30000);
+    const auto cause = outageCause(offline, simultaneousLoss || (attemptedPing && !receivedPong), receivedPong);
+    const auto *edit = cause == OutageCause::Internet ? internetMessage_
+        : cause == OutageCause::Twitch ? hostMessage_ : unknownMessage_;
+    outageMessage_ = edit->text().trimmed();
+    if (outageMessage_.isEmpty()) outageMessage_ = edit->placeholderText();
+    sendOutage();
+}
+
+void CreatoraCompanion::sendOutage()
+{
+    // Retain the report until acknowledged if the same outage took down the socket.
+    if (outageId_.isEmpty() || outageMessage_.isEmpty() || !helloAccepted_ || !outageSupported_ || outageDevice_ != deviceId_ ||
+        (!outageActive_ && sinceRecovery_.hasExpired(120000))) return;
+    socket_.sendTextMessage(QString::fromUtf8(QJsonDocument(QJsonObject{
+        {"type", "stream.outage"}, {"id", outageId_}, {"message", outageMessage_}}).toJson(QJsonDocument::Compact)));
+}
+
 void CreatoraCompanion::frontendEvent(enum obs_frontend_event event, void *data)
 {
     auto *self = static_cast<CreatoraCompanion *>(data);
@@ -1913,11 +2159,13 @@ void CreatoraCompanion::frontendEvent(enum obs_frontend_event event, void *data)
         return;
     }
     if (event == OBS_FRONTEND_EVENT_STREAMING_STARTED) {
+        self->configureReconnect();
         self->streamStartedAtMs_ = QDateTime::currentMSecsSinceEpoch();
         QMetaObject::invokeMethod(self, [self] { self->reportStreamStart(); }, Qt::QueuedConnection);
         return;
     }
     if (event != OBS_FRONTEND_EVENT_STREAMING_STOPPED) return;
+    self->clearReconnect();
     QTimer::singleShot(0, self, [self] {
         self->resetBitrate();
         if (self->shuttingDown_ || !self->helloAccepted_ || !self->automation_.value("closeAfterStream").toBool() ||
