@@ -4,6 +4,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFontComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -11,6 +12,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSpinBox>
 #include <QVBoxLayout>
 
 namespace {
@@ -40,6 +42,7 @@ constexpr Filter filters[] = {
 
 EventDock::EventDock(QWidget *parent, Store store) : QTabWidget(parent), store_(std::move(store))
 {
+    setTabBar(new PlatformTabBar(this));
     setUsesScrollButtons(true);
     for (int i = 0; i < builtins; ++i) {
         auto *feed = new QTextBrowser(this);
@@ -51,10 +54,17 @@ EventDock::EventDock(QWidget *parent, Store store) : QTabWidget(parent), store_(
             setTabToolTip(i, i == 1 ? "Twitch" : "YouTube");
         }
     }
-    auto *add = new QPushButton("+", this);
+    auto *tools = new QWidget(this);
+    auto *row = new QHBoxLayout(tools);
+    row->setContentsMargins(0,0,0,0);
+    auto *add = new QPushButton("+", tools);
     add->setFixedWidth(32);
     add->setToolTip("Create event tab");
-    setCornerWidget(add);
+    auto *gear = ChatDock::settingsButton(tools, "Event settings");
+    row->addWidget(add);
+    row->addWidget(gear);
+    setCornerWidget(tools);
+    connect(gear, &QPushButton::clicked, this, &EventDock::settings);
     connect(add, &QPushButton::clicked, this, &EventDock::createTab);
 }
 
@@ -70,8 +80,9 @@ void EventDock::configure(const QJsonObject &options)
         feed->clear();
         ChatDock::prepare(feed);
     }
-    tabs_ = options["tabs"].toArray();
-    for (const auto &tab : std::as_const(tabs_)) addCustom(tab.toObject());
+    options_ = options;
+    applyFont();
+    for (const auto &tab : options.value("tabs").toArray()) addCustom(tab.toObject());
     setCurrentIndex(0);
 }
 
@@ -81,13 +92,54 @@ void EventDock::setPlaceholderText(const QString &text)
     feeds_[1]->setPlaceholderText(text);
 }
 
+void EventDock::applyFont()
+{
+    auto f = font();
+    if (!options_.value("font").toString().isEmpty()) f.setFamily(options_.value("font").toString());
+    if (options_.value("size").toInt() > 0) f.setPointSize(options_.value("size").toInt());
+    for (auto *feed : feeds_) feed->setFont(f);
+}
+
+void EventDock::settings()
+{
+    auto *dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle("Event settings");
+    auto *form = new QFormLayout(dialog);
+    auto *family = new QFontComboBox(dialog);
+    family->setCurrentFont(feeds_[0]->font());
+    form->addRow("Font", family);
+    auto *size = new QSpinBox(dialog);
+    size->setRange(6, 48);
+    size->setValue(QFontInfo(feeds_[0]->font()).pointSize());
+    form->addRow("Size (pt)", size);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, dialog, [this, dialog, family, size] {
+        auto options = options_;
+        options["font"] = family->currentFont().family();
+        options["size"] = size->value();
+        if (!store_(options)) {
+            QMessageBox::warning(dialog, "Events", "Could not save event settings for this profile.");
+            return;
+        }
+        options_ = options;
+        applyFont();
+        dialog->accept();
+    });
+    dialog->open();
+}
+
 bool EventDock::save(const QJsonArray &tabs)
 {
-    if (!store_({{"tabs", tabs}})) {
+    auto options = options_;
+    options["tabs"] = tabs;
+    if (!store_(options)) {
         QMessageBox::warning(this, "Events", "Could not save event tabs for this profile.");
         return false;
     }
-    tabs_ = tabs;
+    options_ = options;
     return true;
 }
 
@@ -145,7 +197,7 @@ void EventDock::createTab()
     connect(buttons, &QDialogButtonBox::accepted, dialog, [this, dialog, name, service, selected] {
         QJsonObject tab{{"name", name->text().trimmed()}, {"types", selected()},
                         {"service", service->currentIndex() ? service->currentText() : QString()}};
-        auto tabs = tabs_;
+        auto tabs = options_.value("tabs").toArray();
         tabs.append(tab);
         if (!save(tabs)) return;
         addCustom(tab);
@@ -161,6 +213,7 @@ void EventDock::addCustom(const QJsonObject &tab)
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0,0,0,0);
     auto *feed = new QTextBrowser(page);
+    feed->setFont(feeds_[0]->font());
     ChatDock::prepare(feed);
     feed->setPlaceholderText("Waiting for matching events…");
     feeds_.append(feed);
@@ -192,7 +245,7 @@ void EventDock::removeCustom(QWidget *page)
     confirm->setAttribute(Qt::WA_DeleteOnClose);
     connect(confirm, &QMessageBox::finished, page, [this, page, index](int result) {
         if (result != QMessageBox::Yes || indexOf(page) != index) return;
-        auto tabs = tabs_;
+        auto tabs = options_.value("tabs").toArray();
         tabs.removeAt(index - builtins);
         if (!save(tabs)) return;
         feeds_.removeAt(index);
@@ -205,7 +258,7 @@ void EventDock::removeCustom(QWidget *page)
 void EventDock::showEvent(int index, const Event &event)
 {
     if (index >= builtins) {
-        const auto tab = tabs_.at(index - builtins).toObject();
+        const auto tab = options_.value("tabs").toArray().at(index - builtins).toObject();
         const auto service = tab["service"].toString();
         if (!service.isEmpty() && service != event.platform) return;
         if (!tab["types"].toArray().contains(event.type)) return;

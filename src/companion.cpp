@@ -1,4 +1,6 @@
 #include "companion.hpp"
+#include "debug-report.hpp"
+#include <QPlainTextEdit>
 #include "live-viewer.hpp"
 #include "viewer-login.hpp"
 #include "twitch-raid.hpp"
@@ -1110,6 +1112,41 @@ CreatoraCompanion::CreatoraCompanion(QWidget *parent) : QWidget(parent)
     for (int i = 2; i < sidebar->count(); ++i)
         sidebar->item(i)->setHidden(!features_.contains(sidebar->item(i)->text()));
     addPage(updates, "Updates");
+    auto *debugPage = new QWidget(pages);
+    auto *debugLayout = new QVBoxLayout(debugPage);
+    auto *report = new QPlainTextEdit(debugPage);
+    report->setReadOnly(true);
+    auto *feedback = new QLabel(debugPage);
+    feedback->setWordWrap(true);
+    debugLayout->addWidget(feedback);
+    debugLayout->addWidget(report);
+    auto *actions = new QHBoxLayout;
+    auto *refresh = new QPushButton("Refresh", debugPage);
+    auto *copy = new QPushButton("Copy report", debugPage);
+    actions->addWidget(refresh);
+    actions->addWidget(copy);
+    actions->addStretch();
+    debugLayout->addLayout(actions);
+    const int debugIndex = addPage(debugPage, "Debug");
+    auto refreshDebug = [report, feedback] {
+        auto *path = creatoraModuleConfigPath("../../logs");
+        const auto logs = path ? QDir::cleanPath(QString::fromUtf8(path)) : QString{};
+        bfree(path);
+        report->setPlainText(CompanionDebug::report(QStringLiteral(CREATORA_PLUGIN_VERSION),
+            QString::fromUtf8(obs_get_version_string()), creatoraPluginPath(), logs));
+        feedback->setText("Review local paths before sharing this report.");
+    };
+    connect(refresh, &QPushButton::clicked, debugPage, refreshDebug);
+    connect(copy, &QPushButton::clicked, debugPage, [report, feedback] {
+        QApplication::clipboard()->setText(report->toPlainText());
+        feedback->setText("Report copied.");
+    });
+    connect(pages, &QStackedWidget::currentChanged, debugPage, [debugIndex, refreshDebug](int index) {
+        if (index == debugIndex) refreshDebug();
+    });
+    connect(settingsButton, &QPushButton::clicked, debugPage, [pages, debugIndex, refreshDebug] {
+        if (pages->currentIndex() == debugIndex) refreshDebug();
+    });
     const auto viewerIndex = addPage(viewerPage, "Viewer");
     sidebar->item(viewerIndex)->setHidden(!features_.contains("Chat") && !features_.contains("Events"));
     buildViewerSettings(viewerPage);

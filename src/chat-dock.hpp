@@ -1,5 +1,6 @@
 #pragma once
 #include <QJsonObject>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTextBrowser>
 
@@ -9,6 +10,17 @@ class QComboBox;
 class QPushButton;
 class QLabel;
 class QTimer;
+
+class PlatformTabBar final : public QTabBar {
+public:
+    using QTabBar::QTabBar;
+protected:
+    void initStyleOption(QStyleOptionTab *option, int index) const override;
+    void paintEvent(QPaintEvent *event) override;
+private:
+    bool paintingTabs_ = false;
+};
+
 class ChatDock final : public QTabWidget {
     Q_OBJECT
 public:
@@ -24,6 +36,7 @@ public:
     void showRaidControls(const QString &broadcaster);
     void setPanel(const QString &platform, QWidget *panel);
     static QIcon platformIcon(bool twitch);
+    static QPushButton *settingsButton(QWidget *parent, const QString &title);
     static void prepare(QTextBrowser *feed);
     static QString prefix(const QString &platform, const QString &at, bool timestamp = true);
 signals:

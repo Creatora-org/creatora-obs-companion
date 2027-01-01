@@ -15,9 +15,11 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStyleOptionTab>
 
 namespace {
 QPixmap icon(bool twitch)
@@ -101,7 +103,36 @@ QString inlineIcon(const QString &key, const QString &title, int size)
 int indexFor(const QString &platform) { return platform == "Twitch" ? 1 : 2; }
 }
 
+void PlatformTabBar::initStyleOption(QStyleOptionTab *option, int index) const
+{
+    QTabBar::initStyleOption(option, index);
+    // Keep Qt's icon size hints, but skip its leading icon when painting icon-only tabs.
+    if (paintingTabs_ && option->text.isEmpty()) option->icon = {};
+}
+
+void PlatformTabBar::paintEvent(QPaintEvent *event)
+{
+    QScopedValueRollback<bool> painting(paintingTabs_, true);
+    QTabBar::paintEvent(event);
+    QPainter painter(this);
+    for (int i = 0; i < count(); ++i) {
+        if (!tabText(i).isEmpty() || tabIcon(i).isNull() || !isTabVisible(i)) continue;
+        const QRect target = QStyle::alignedRect(layoutDirection(), Qt::AlignCenter, iconSize(), tabRect(i));
+        tabIcon(i).paint(&painter, target, Qt::AlignCenter, isTabEnabled(i) ? QIcon::Normal : QIcon::Disabled,
+                         i == currentIndex() ? QIcon::On : QIcon::Off);
+    }
+}
+
 QIcon ChatDock::platformIcon(bool twitch) { return QIcon(icon(twitch)); }
+
+QPushButton *ChatDock::settingsButton(QWidget *parent, const QString &title)
+{
+    auto *button = new QPushButton(QIcon(glyph("settings", parent->palette().color(QPalette::Text))), {}, parent);
+    button->setToolTip(title);
+    button->setAccessibleName(title);
+    button->setFixedWidth(32);
+    return button;
+}
 
 void ChatDock::prepare(QTextBrowser *feed)
 {
@@ -124,6 +155,7 @@ QString ChatDock::prefix(const QString &platform, const QString &at, bool timest
 
 ChatDock::ChatDock(QWidget *parent) : QTabWidget(parent)
 {
+    setTabBar(new PlatformTabBar(this));
     for (int i = 0; i < 3; ++i) {
         auto *stack = new QStackedWidget(this);
         auto *feed = feeds_[i] = new QTextBrowser(stack);
@@ -142,9 +174,7 @@ ChatDock::ChatDock(QWidget *parent) : QTabWidget(parent)
     mod_ = new QCheckBox("Mod", tools);
     mod_->setToolTip("Show delete and 60-second timeout controls");
     row->addWidget(mod_);
-    auto *button = new QPushButton(QIcon(glyph("settings", palette().color(QPalette::Text))), {}, tools);
-    button->setToolTip("Chat settings");
-    button->setFixedWidth(32);
+    auto *button = settingsButton(tools, "Chat settings");
     row->addWidget(button);
     setCornerWidget(tools);
     connect(button, &QPushButton::clicked, this, &ChatDock::settings);

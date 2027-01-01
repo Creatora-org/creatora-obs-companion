@@ -11,11 +11,45 @@
 #include <QVBoxLayout>
 #include <QMessageBox>
 #include <QStackedWidget>
+#include <QSpinBox>
+#include <QTabBar>
 #include <QtTest>
 
 class ChatTests : public QObject {
     Q_OBJECT
 private slots:
+    void centeredPlatformTabs()
+    {
+        ChatDock chat(nullptr);
+        EventDock events(nullptr, [](const QJsonObject &) { return true; });
+        for (auto *dock : {static_cast<QTabWidget *>(&chat), static_cast<QTabWidget *>(&events)}) {
+            dock->setStyleSheet("QTabBar::tab { background: #282828; border: 1px solid #282828;"
+                                "min-width: 50px; padding: 2px 16px; margin-right: 2px; }"
+                                "QTabBar::tab:selected { background: #284078; }");
+            dock->resize(440, 220);
+            dock->show();
+            auto *bar = dock->tabBar();
+            for (int selected : {1, 2}) {
+                dock->setCurrentIndex(selected);
+                QImage image(bar->size(), QImage::Format_RGB32);
+                bar->render(&image);
+                for (int i : {1, 2}) {
+                    const QRect tab = bar->tabRect(i);
+                    QRect pixels;
+                    for (int y = tab.top(); y <= tab.bottom(); ++y)
+                        for (int x = tab.left(); x <= tab.right(); ++x) {
+                            const QColor c = image.pixelColor(x, y);
+                            if (c.red() > 130 && c.green() < 150)
+                                pixels |= QRect(x, y, 1, 1);
+                        }
+                    QVERIFY(!pixels.isEmpty());
+                    QVERIFY(qAbs(pixels.center().x() - tab.center().x()) <= 1);
+                    QVERIFY(qAbs(pixels.center().y() - tab.center().y()) <= 1);
+                }
+            }
+        }
+    }
+
     void twitchRaid()
     {
         QVERIFY(TwitchRaid::matches("/raid"));
@@ -155,8 +189,14 @@ private slots:
         dock.append("YouTube", "membership.upgrade", {}, "Upgrade", "2");
         QVERIFY(!feed(1)->toPlainText().contains("Bob"));
         QVERIFY(!feed(2)->toPlainText().contains("Alice"));
+        QPushButton *add = nullptr, *gear = nullptr;
+        for (auto *button : dock.cornerWidget()->findChildren<QPushButton *>()) {
+            if (button->text() == "+") add = button;
+            if (button->toolTip() == "Event settings") gear = button;
+        }
+        QVERIFY(add && gear && gear->isVisible() && !gear->icon().isNull());
         auto create = [&](QString name, int service) {
-            static_cast<QPushButton *>(dock.cornerWidget())->click();
+            add->click();
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             QVERIFY(dialog);
             dialog->findChild<QLineEdit *>()->setText(name);
@@ -166,7 +206,17 @@ private slots:
             dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
         };
         create("New subs", 0);
+        gear->click();
+        auto *settings = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(settings);
+        QCOMPARE(settings->windowTitle(), "Event settings");
+        settings->findChild<QSpinBox *>()->setValue(16);
+        settings->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        QCOMPARE(saved["tabs"].toArray().size(), 1);
+        QCOMPARE(feed(3)->font().pointSize(), 16);
         create("Twitch subs", 1);
+        QCOMPARE(saved["size"].toInt(), 16);
+        QCOMPARE(feed(4)->font().pointSize(), 16);
         QCOMPARE(dock.count(), 5);
         QCOMPARE(feed(3)->document()->blockCount(), 2);
         QVERIFY(feed(3)->toPlainText().contains("Alice"));
@@ -187,6 +237,7 @@ private slots:
         QCOMPARE(dock.count(), 3);
         QVERIFY(feed(0)->toPlainText().isEmpty());
         dock.configure(saved);
+        QCOMPARE(feed(0)->font().pointSize(), 16);
         QCOMPARE(dock.count(), 5);
         QCOMPARE(dock.tabText(3), "New subs");
         dock.append("YouTube", "newSponsorEvent", {}, "Bob", "1");

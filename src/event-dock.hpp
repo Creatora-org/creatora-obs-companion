@@ -19,10 +19,12 @@ private:
         QString platform, type, html, id;
     };
     Store store_;
-    QJsonArray tabs_;
+    QJsonObject options_;
     QList<QTextBrowser *> feeds_;
     QList<Event> history_;
     void createTab();
+    void settings();
+    void applyFont();
     void addCustom(const QJsonObject &tab);
     void removeCustom(QWidget *page);
     void showEvent(int index, const Event &event);
